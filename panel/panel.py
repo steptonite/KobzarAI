@@ -131,6 +131,8 @@ def models_dir():
 START_OLLAMA = os.path.expanduser("~/.ollama/start-ollama.sh")
 TTS_DIR = os.path.expanduser("~/.local/styletts2-ua-server")
 TTS_PORT = 5050
+TTS_REQ = os.path.expanduser("~/.local/kobzarai/tts_request.json")   # запит від kobzar_tts.py (11.10.2026)
+TTS_BEAT = os.path.expanduser("~/.local/kobzarai/tts_last_use")       # сервер торкає при кожному синтезі
 TTS_MAX_CHARS = 200000          # стеля довжини озвучення (~ глава книги); раніше 6000 мовчки різало великі тексти
 TTS_GROUP_CHARS = 200           # таргет довжини спана синтезу на сервері (server: дефолт 20=Cherry); більший = менше стиків, менше рваності
 OLLAMA_HOST = "127.0.0.1:11434"
@@ -5425,6 +5427,21 @@ class Panel(rumps.App):
                 self._tts_restart_at = now
                 self._tts_log("WATCHDOG: autostart_tts on → restarting server.")
                 self._start_tts_server()
+        # IPC для скриптів (11.10.2026): сервер стартує ЛИШЕ Кобзар; скрипт кладе запит через
+        # kobzar_tts.py ensure, Кобзар піднімає сам. Синтез від скриптів сервер позначає в
+        # TTS_BEAT → простій і вивантаження рахуються й по зовнішніх озвучках.
+        try:
+            if os.path.exists(TTS_REQ):
+                age = time.time() - os.path.getmtime(TTS_REQ)
+                os.remove(TTS_REQ)
+                if age < 300 and not tts and not self._tts_starting:
+                    self._tts_log("IPC: запит від скрипта → старт сервера")
+                    self._start_tts_server()
+                self._tts_last_use = time.time()
+            if os.path.exists(TTS_BEAT):
+                self._tts_last_use = max(self._tts_last_use, os.path.getmtime(TTS_BEAT))
+        except Exception as ex:
+            self._tts_log(f"IPC: {ex}")
         # авто-вивантаження TTS з RAM по простою (лише коли не озвучуємо)
         idle_m = tts_idle_min()
         if (idle_m > 0 and tts and not self._tts_starting and self._state == "idle"

@@ -10,6 +10,43 @@ import gc
 import glob
 import io
 import os
+# ⛔ 11.10.2026 (Льоша): сервер запускає ЛИШЕ Кобзар — він вивантажує модель по простою,
+# стежить за теплом і веде лог. Запущений повз нього (скрипт, агент, nohup) висить у RAM
+# без вивантаження → «закінчилась пам'ять». Скриптам: ~/.claude/tools/kobzar_tts.py ensure.
+# Гейт стоїть ДО важких імпортів: відмова миттєва, модель не вантажиться.
+def _launched_by_kobzar():
+    import subprocess as _sp
+    pid = os.getppid()
+    for _ in range(12):
+        if pid <= 1:
+            return False
+        try:
+            # comm = шлях ВИКОНУВАНОГО файлу, не текст команди: рядок «kobzarai/panel.py» в
+            # аргументах будь-якого shell гейт не обманює (спіймано тестом 11.10.2026).
+            out = _sp.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                          capture_output=True, text=True, timeout=3).stdout.strip()
+        except Exception:
+            return False
+        if not out:
+            return False
+        ppid, _, cmd = out.partition(" ")
+        if "/KobzarAI.app/Contents/MacOS/" in cmd:
+            return True
+        pid = int(ppid)
+    return False
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    _ok = _launched_by_kobzar()
+    if "--gate-check" in _sys.argv:
+        print("allowed" if _ok else "refused")
+        _sys.exit(0 if _ok else 3)
+    if not _ok:
+        print("⛔ TTS-сервер запускає лише Кобзар (11.10.2026). Скрипт/агент: "
+              "~/.claude/tools/kobzar_tts.py ensure — Кобзар підніме сам.", file=_sys.stderr, flush=True)
+        _sys.exit(3)
+
 import re
 import subprocess
 import tempfile
@@ -524,6 +561,22 @@ def synth_mixed(text, kind, style, ua_speed, en_speed):
 
 
 app = Flask(__name__)
+
+
+# Позначка використання для Кобзаря: синтез від скриптів теж скидає лічильник простою (11.10.2026).
+_BEAT = os.path.expanduser("~/.local/kobzarai/tts_last_use")
+
+
+@app.before_request
+def _kobzar_beat():
+    if request.path.endswith("/audio/speech"):
+        try:
+            os.makedirs(os.path.dirname(_BEAT), exist_ok=True)
+            with open(_BEAT, "a"):
+                pass
+            os.utime(_BEAT, None)
+        except OSError:
+            pass
 
 
 @app.route("/v1/audio/speech", methods=["POST"])
