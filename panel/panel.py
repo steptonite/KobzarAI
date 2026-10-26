@@ -489,6 +489,12 @@ def ollama_up():
     except Exception: return False
 
 
+def tts_kill_cmd():
+    """Зупинити TTS-сервер: лише процес, що СЛУХАЄ порт. Голий lsof по номеру порту віддає
+    й клієнтів порту — скрипти озвучки, браузер, сам Кобзар посеред запиту — і kill бив їх теж."""
+    return f"kill $(lsof -nP -ti tcp:{TTS_PORT} -sTCP:LISTEN) 2>/dev/null"
+
+
 def tts_loaded():
     """Що TTS-сервер тримає в RAM (поле loaded з /health): назва, None — нічого, "?" — невідомо."""
     try:
@@ -3657,7 +3663,7 @@ class SettingsWindow(NSObject):
         script = f"""#!/bin/bash
 sleep 1.5
 pkill -f 'ollama serve' 2>/dev/null
-kill $(lsof -ti :{TTS_PORT}) 2>/dev/null
+{tts_kill_cmd()}
 rm -rf {shlex.quote(TTS_DIR)}
 rm -rf {shlex.quote(os.path.expanduser("~/.local/kobzarai"))}
 rm -f {shlex.quote(os.path.expanduser("~/.ollama/start-ollama.sh"))}
@@ -5605,7 +5611,7 @@ class Panel(rumps.App):
     # --- TTS сервер ---
     def toggle_tts(self, _):
         if tts_up():
-            sh(f"kill $(lsof -ti :{TTS_PORT})")
+            sh(tts_kill_cmd())
             self._tts_starting = False
             # КРИТ.: позначити як НАВМИСНУ зупинку, інакше watchdog у refresh()
             # бачить «port :5050 dead» і піднімає сервер назад (юзер мусив клікати
@@ -6011,7 +6017,7 @@ class Panel(rumps.App):
         self.stop_speech(None)
         for r in ps_loaded(): sh(f"{OLLAMA} stop {shlex.quote(r.split()[0])}")
         sh("pkill -f 'ollama serve'")
-        sh(f"kill $(lsof -ti :{TTS_PORT})")
+        sh(tts_kill_cmd())
         rumps.quit_application()
 
 
