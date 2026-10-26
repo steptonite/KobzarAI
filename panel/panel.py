@@ -6015,9 +6015,15 @@ class Panel(rumps.App):
 
     def quit_all(self, _):
         self.stop_speech(None)
-        for r in ps_loaded(): sh(f"{OLLAMA} stop {shlex.quote(r.split()[0])}")
-        sh("pkill -f 'ollama serve'")
-        sh(tts_kill_cmd())
+        # Зупинка сервісів — фоновим процесом, відв'язаним від апки. Раніше тут на головному
+        # потоці йшов `ollama stop` на кожну модель (sh з тайм-аутом 20 с кожен) — під свопом
+        # вихід висів десятки секунд із кольоровим колесом. pkill ollama serve і так
+        # вивантажує всі моделі разом із сервером.
+        try:
+            subprocess.Popen(["/bin/bash", "-c", f"pkill -f 'ollama serve'\n{tts_kill_cmd()}"],
+                             start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except Exception: pass
         rumps.quit_application()
 
 
