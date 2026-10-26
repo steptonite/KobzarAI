@@ -5525,7 +5525,8 @@ class Panel(rumps.App):
         else:
             self.menu["tts_toggle"].title = "Зупинити голос (TTS)" if tts else "Запустити голос (TTS)"
             self._set_menu_sym(self.menu["tts_toggle"], "stop.fill" if tts else "play.fill")
-        self._paint_ram_lines(ps_loaded(3))
+        loaded = ps_loaded(3)   # 26.10: без цієї змінної refresh падав NameError щосекунди з 01.10
+        self._paint_ram_lines(loaded)
         if self._state == "synth":
             p, sym = ("Продовжити (стартує на паузі)", "play.fill") if self._pause_pending \
                 else ("Синтез…", "hourglass")
