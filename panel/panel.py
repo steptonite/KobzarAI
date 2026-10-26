@@ -359,6 +359,7 @@ def tts_mode():
 # ── авто-вивантаження TTS з RAM по простою (оптимізація для 8 ГБ) ──
 TTS_IDLE_LABELS = ["Ніколи", "2 хв", "5 хв", "10 хв", "30 хв"]
 TTS_IDLE_MIN    = [0, 2, 5, 10, 30]
+TTS_START_TIMEOUT = 180   # с; холодний старт ~20 с, під свопом довше — після цього старт вважаємо невдалим
 
 
 _AUDIO_OUT_CACHE = None
@@ -5124,6 +5125,7 @@ class Panel(rumps.App):
         self._live_buf = ""
         self._live_nflush = 0
         self._tts_starting = False
+        self._tts_start_at = 0.0        # коли почали піднімати сервер (тайм-аут розігріву)
         self._tts_was_up = False        # стан TTS попереднього тіку (детект краху)
         self._tts_miss = 0              # поспіль промахів /health (дебаунс хибного краху)
         self._tts_unloaded = False      # True = НАВМИСНО вивантажений по простою (не крах)
@@ -5412,6 +5414,12 @@ class Panel(rumps.App):
                 self._log("WATCHDOG: Ollama лежить → рестарт")
         if self._tts_starting and tts:
             self._tts_starting = False; self._tts_unloaded = False
+        elif self._tts_starting and time.time() - self._tts_start_at > TTS_START_TIMEOUT:
+            # Сервер так і не відповів (впав на старті, гейт власника, OOM): відпускаємо
+            # «Голос запускається…», інакше він висів у меню вічно, а повторний старт
+            # з IPC і _wait_tts мовчки не робився (26.10).
+            self._tts_starting = False
+            self._tts_log(f"START TIMEOUT: сервер не відповів за {TTS_START_TIMEOUT} с — див. вище")
         # WATCHDOG (бег-сейф): сервер БУВ живий, а тепер впав, і це НЕ навмисне
         # вивантаження по простою й НЕ розігрів → це КРАХ. Логуємо причину (хвіст
         # tts.log) і, якщо autostart_tts увімкнено, тихо піднімаємо назад (не частіше
@@ -5659,9 +5667,12 @@ class Panel(rumps.App):
         self._tts_unloaded = False     # явний старт скидає позначку «навмисно вивантажено»
         # Лок проти подвійного старту: start-tts.sh уже гардить по lsof :5050,
         # але _tts_starting не дає панелі плодити паралельні bash поки сервер гріється.
-        if getattr(self, "_tts_starting", False) and tts_up():
+        # Раніше умова була «starting І tts_up()» — під час розігріву порт ще мовчить,
+        # тож другий клік запускав другий сервер з torch (×2 RAM на 8 ГБ).
+        if self._tts_starting and time.time() - self._tts_start_at < TTS_START_TIMEOUT:
             return
         self._tts_starting = True
+        self._tts_start_at = time.time()
         # mps ВІДКОЧЕНО (01.07.2026): дав 2-4× швидший синтез, АЛЕ vmmap показав реальний
         # Physical Footprint ~3.9-4.1 ГБ (Metal/GPU-буфери НЕ видно в `ps` RSS, тому перша
         # перевірка це проґавила) — на 8 ГБ це дорожче за виграш у швидкості, саме воно
