@@ -488,6 +488,15 @@ def ollama_up():
     except Exception: return False
 
 
+def tts_loaded():
+    """Що TTS-сервер тримає в RAM (поле loaded з /health): назва, None — нічого, "?" — невідомо."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{TTS_PORT}/health", timeout=4) as r:
+            return json.loads(r.read() or b"{}").get("loaded", "?")
+    except Exception:
+        return "?"
+
+
 def tts_up():
     # timeout=2 давав хибні «впав»: під swap синтез на single-Flask тримає потік і
     # /health не встигав за 2с → watchdog піднімав 2-й сервер. 4с — запас на лаг.
@@ -5445,7 +5454,8 @@ class Panel(rumps.App):
         # авто-вивантаження TTS з RAM по простою (лише коли не озвучуємо)
         idle_m = tts_idle_min()
         if (idle_m > 0 and tts and not self._tts_starting and self._state == "idle"
-                and time.time() - self._tts_last_use > idle_m * 60):
+                and time.time() - self._tts_last_use > idle_m * 60
+                and self._tts_idle_has_model()):
             # ВАЖЛИВО: НЕ вбиваємо сервер (`kill lsof :5050` валив увесь Flask →
             # наступна озвучка = холодний старт ~20с). Шлемо /unload → звільняє
             # лише модель, Flask лишається живий, теплий старт ~секунди.
@@ -5544,6 +5554,15 @@ class Panel(rumps.App):
             self._settings.refresh(up)
 
     # --- Ollama ---
+    def _tts_idle_has_model(self):
+        """Простій настав: чи є що вивантажувати. Модель уже не в RAM → лише скидаємо
+        відлік простою. Без цього панель кожні idle_m хвилин слала порожній /unload
+        і пуш «Модель вивантажено» по колу (у tts.log — десятки «was None», 26.10)."""
+        if tts_loaded() is None:
+            self._tts_last_use = time.time()
+            return False
+        return True
+
     def _start_ollama(self):
         """Старт Ollama з перевіркою диска. start-ollama.sh при відсутній папці моделей
         тихо робить exit 0 (fire-and-forget Popen → панель не дізнається про провал).

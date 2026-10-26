@@ -20,6 +20,9 @@ def fake(**kw):
     for k, v in base.items():
         setattr(s, k, v)
     s.menu = collections.defaultdict(mock.MagicMock)
+    for name in ("_tts_idle_has_model",):     # справжні помічники Panel, не заглушки
+        if hasattr(P.Panel, name):
+            setattr(s, name, getattr(P.Panel, name).__get__(s))
     return s
 
 
@@ -71,7 +74,7 @@ cb = [c.args[0] for c in s.menu["unload_models"].set_callback.call_args_list]
 chk("«Вивантажити моделі» вимкнене, коли RAM порожня", cb[-1:] == [None], cb)
 
 # 2. Простій: модель уже вивантажена → ні /unload, ні сповіщення (раніше — щоразу по колу)
-idle = {"tts_idle_min": P.TTS_IDLE_MIN[0]}
+idle = {"tts_idle_min": min(m for m in P.TTS_IDLE_MIN if m > 0)}
 old = time.time() - 3 * 3600
 s = fake(_tts_last_use=old)
 try:
@@ -80,6 +83,11 @@ except Exception as e:
     note, hits = mock.MagicMock(), ["ERR %r" % e]
 chk("простій без моделі: /unload не шлемо", not any(h.endswith("/unload") for h in hits), hits)
 chk("простій без моделі: без сповіщення", not note.called, note.call_args_list)
+try:
+    note, hits = run_refresh(s, cfg=idle, health={"status": "ok", "loaded": None})
+except Exception as e:
+    hits = ["ERR %r" % e]
+chk("простій без моделі: наступний тік не смикає сервер", hits == [], hits)
 s = fake(_tts_last_use=old)
 try:
     note, hits = run_refresh(s, cfg=idle, health={"status": "ok", "loaded": "styletts2"})
