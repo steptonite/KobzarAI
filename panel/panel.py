@@ -633,6 +633,11 @@ def mem():
 # кличуть без max_age і заразом оновлюють кеш.
 _PS_CACHE = [0.0, []]
 _LS_CACHE = [0.0, []]
+# 28.10: таймер усе ще питав `ollama ps` раз на 3 с — ~20 процесів/хв задарма (замір 28.10: на ЦП Оллами це ~0,1%, тож не причина її 40%, але й користі нема).
+# Тепер з таймера не частіше ніж раз на 30 с, коли відкрите вікно, і раз на 60 с, коли видно лише трей.
+# Відкриття вікна і дії (завантажити/вивантажити/зупинити) беруть свіже без кешу.
+POLL_OPEN = 30
+POLL_IDLE = 60
 
 
 def ps_loaded(max_age=0):
@@ -4234,7 +4239,7 @@ rm -f "$0"
         # timer=True — щосекундний тік: Ollama з кешу, і в сторінку шлемо лише коли щось змінилось.
         if self.web is None:
             return
-        age = 3 if timer else 0
+        age = POLL_OPEN if timer else 0
         items = []
         sig = json.dumps(self._chat_cmds())            # список команд змінився → оновити меню @
         if sig != getattr(self, "_cmds_sig", None):
@@ -4246,7 +4251,7 @@ rm -f "$0"
         if not (ollama_up() if up is None else up):
             self._push_head({"down": True, "chips": items}, timer)
             return
-        if not self.panel.current_model(max_age=15 if timer else 0):
+        if not self.panel.current_model(max_age=POLL_OPEN if timer else 0):
             kb_only = self.kb_on and bool(self.kb_index or self.kb_folder)
             msg = ("Пошук по базі знань — без моделі" if kb_only else
                    "Нема чат-моделі — завантаж у вкладці «Моделі»")
@@ -5067,8 +5072,8 @@ rm -f "$0"
 
     @objc.python_method
     def refresh(self, up=None):
-        if self.win is None:
-            return
+        if self.win is None or not self.is_open:
+            return          # 28.10: сховане вікно Олламу не опитує
         hk = load_cfg().get("hotkeys", DEFAULT_HOTKEYS)
         rec = self.panel.hotkeys.recording
         for act, fld in self.hk_btns.items():
@@ -5079,7 +5084,7 @@ rm -f "$0"
         if up != self._last_up:
             self._last_up = up
             self.reload_models()       # перемалює список + хедер під новий стан
-        self._update_loaded(max_age=3)
+        self._update_loaded(max_age=POLL_OPEN)
         if self._chat_built and self._chat_host is not None and not self._chat_host.isHidden():
             self._refresh_chat_header(up=up, timer=True)    # 26.09: плашки RAM/черги чатів живі
 
@@ -5325,9 +5330,12 @@ class Panel(rumps.App):
             return None   # База знань увімкнена — не піднімати LLM з диска сама, лишити RAG-only
         return pick_chat_model(list_models(max_age))
 
+    def _window_open(self):
+        return bool((self._settings is not None and self._settings.is_open)
+                    or (self._chat is not None and self._chat.is_open))
+
     def _update_activation(self):
-        vis = ((self._settings is not None and self._settings.is_open)
-               or (self._chat is not None and self._chat.is_open))
+        vis = self._window_open()
         try: NSApp.setActivationPolicy_(0 if vis else 1)  # Dock коли є вікно, інакше трей
         except Exception: pass
 
@@ -5549,7 +5557,7 @@ class Panel(rumps.App):
         else:
             self.menu["tts_toggle"].title = "Зупинити голос (TTS)" if tts else "Запустити голос (TTS)"
             self._set_menu_sym(self.menu["tts_toggle"], "stop.fill" if tts else "play.fill")
-        loaded = ps_loaded(3)   # 26.10: без цієї змінної refresh падав NameError щосекунди з 01.10
+        loaded = ps_loaded(POLL_OPEN if self._window_open() else POLL_IDLE)   # 26.10: без цієї змінної refresh падав NameError щосекунди з 01.10
         self._paint_ram_lines(loaded)
         if self._state == "synth":
             p, sym = ("Продовжити (стартує на паузі)", "play.fill") if self._pause_pending \
