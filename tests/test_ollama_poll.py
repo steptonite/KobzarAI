@@ -31,4 +31,25 @@ chk("дія без max_age бере свіже щоразу", calls[0] == 2, cal
 ages = re.findall(r"ps_loaded\((\d+)\)|_update_loaded\(max_age=(\d+)\)|age = (\d+) if timer", src)
 chk("у коді нема таймерних шляхів з числом <30 с", not [a for t in ages for a in t if a and int(a) < 30], ages)
 chk("сховане вікно не опитує", "if self.win is None or not self.is_open:" in src)
+# 28.10: перевірка «чи жива Оллама» (/api/version) з таймера трея — не щосекунди
+ns2 = {}
+for node in tree.body:
+    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") in ("_UP_CACHE", "POLL_UP") for t in node.targets):
+        exec(compile(ast.Module([node], []), "panel", "exec"), ns2)
+    if isinstance(node, ast.FunctionDef) and node.name == "ollama_up":
+        fu = node
+hits = [0]
+class _U:
+    @staticmethod
+    def urlopen(*a, **k): hits[0] += 1
+ns2.update(OLLAMA_HOST="h", time=ns["time"], urllib=type("M", (), {"request": _U}))
+exec(compile(ast.Module([fu], []), "panel", "exec"), ns2)
+up = ns2["ollama_up"]
+for _ in range(120):
+    up(ns2.get("POLL_UP", 0)); now[0] += 1
+chk("2 хв трея → ≤12 запитів /api/version (було 120)", hits[0] <= 12, hits[0])
+hits[0] = 0; up(); up()
+chk("дія без max_age питає щоразу", hits[0] == 2, hits[0])
+chk("трей кличе ollama_up з кешем", "up = ollama_up(POLL_UP)" in src)
+chk("старт і зупинка скидають кеш", src.count("_UP_CACHE[0] = 0.0") >= 2)
 finish()

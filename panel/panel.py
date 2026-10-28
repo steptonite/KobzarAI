@@ -484,9 +484,20 @@ def sh(cmd, env=None):
     except Exception as ex: return f"ERR {ex}"
 
 
-def ollama_up():
-    try: urllib.request.urlopen(f"http://{OLLAMA_HOST}/api/version", timeout=2); return True
-    except Exception: return False
+# 28.10: трей питав /api/version щосекунди — 1 запит/с і рядок у лозі щосекунди. З таймера тепер
+# раз на POLL_UP с; дії й перевірки перед запитом кличуть без max_age і заразом оновлюють кеш.
+POLL_UP = 10
+_UP_CACHE = [0.0, False]
+
+
+def ollama_up(max_age=0):
+    now = time.time()
+    if max_age and now - _UP_CACHE[0] < max_age:
+        return _UP_CACHE[1]
+    try: urllib.request.urlopen(f"http://{OLLAMA_HOST}/api/version", timeout=2); up = True
+    except Exception: up = False
+    _UP_CACHE[:] = [now, up]
+    return up
 
 
 def tts_kill_cmd():
@@ -5405,7 +5416,7 @@ class Panel(rumps.App):
         except Exception: pass
 
     def refresh(self, _):
-        up = ollama_up(); free, swap = mem(); tts = tts_up()
+        up = ollama_up(POLL_UP); free, swap = mem(); tts = tts_up()
         # детект самопадіння/підняття Ollama (юзер: «лама сама випала, чому?»)
         if self._oll_was_up is not None and up != self._oll_was_up:
             self._log("Ollama " + ("UP" if up else
@@ -5602,6 +5613,7 @@ class Panel(rumps.App):
         # прибирає Ollama разом із KobzarAI при кожному перезапуску панелі
         # (TTS-лаунчер це вже робить — тут було пропущено)
         subprocess.Popen(["bash", START_OLLAMA], start_new_session=True)
+        _UP_CACHE[0] = 0.0              # трей має побачити старт одразу, а не з кешу
         self._oll_stopped = False       # будь-який старт знімає «навмисну зупинку»
         return True
 
@@ -5609,7 +5621,7 @@ class Panel(rumps.App):
         if ollama_up():
             # позначити як НАВМИСНУ зупинку, інакше watchdog у refresh() підніме назад
             self._oll_stopped = True
-            sh("pkill -f 'ollama serve'"); notify("KobzarAI", "Ollama зупинена", "")
+            sh("pkill -f 'ollama serve'"); _UP_CACHE[0] = 0.0; notify("KobzarAI", "Ollama зупинена", "")
         elif self._start_ollama(): notify("KobzarAI", "Ollama запускається…", "")
 
     def unload_models(self, _):

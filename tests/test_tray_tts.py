@@ -44,7 +44,7 @@ def run_refresh(s, tts=True, up=True, cfg=None, loaded=(), health=None):
             return Resp(json.dumps(health or {"status": "ok"}).encode())
         return Resp(b"{}")
     tmp = tempfile.mkdtemp(prefix="kobzar-ipc-")
-    with mock.patch.multiple(P, ollama_up=lambda: up, mem=lambda: (50, "0"), tts_up=lambda: tts,
+    with mock.patch.multiple(P, ollama_up=lambda *a, **k: up, mem=lambda: (50, "0"), tts_up=lambda: tts,
                              load_cfg=lambda: dict(cfg or {}), ps_loaded=lambda *a: list(loaded),
                              ollama_blocker=lambda: None, set_menu_title=lambda *a, **k: None,
                              TTS_REQ=os.path.join(tmp, "req.json"), TTS_BEAT=os.path.join(tmp, "beat")), \
