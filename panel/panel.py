@@ -5825,8 +5825,8 @@ class Panel(rumps.App):
             lvl = _tp.load_level(v)
             if getattr(self, "_load_now", None) == (txt, lvl):
                 return
-            col = {"ok": NSColor.systemGreenColor(), "warn": NSColor.systemOrangeColor(),
-                   "bad": NSColor.systemRedColor()}.get(lvl, NSColor.labelColor())
+            # 11.12: Льоша — біле завжди, червоне лише від 16 (зелений/помаранчевий постійно напружували)
+            col = NSColor.systemRedColor() if lvl == "bad" else NSColor.labelColor()
             from AppKit import NSAttributedString, NSForegroundColorAttributeName, NSFontAttributeName, NSFont
             at = NSAttributedString.alloc().initWithString_attributes_(txt, {
                 NSForegroundColorAttributeName: col,
