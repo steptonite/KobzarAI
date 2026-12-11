@@ -29,6 +29,38 @@ START_WINDOW = 45.0     # с після команди старту Ollama, по
 FREE_WARN, FREE_BAD = 25, 15
 SWAP_WARN_MB = 3000
 TEMP_WARN, TEMP_BAD = 80, 90
+# 11.12.2026 навантаження = load average за 1 хв (те, що пише uptime). Ядер 8: до 8 спокійно, 8–16 щільно, ≥16 захлинається.
+LOAD_WARN, LOAD_BAD = 8.0, 16.0
+
+
+def read_load():
+    try:
+        return os.getloadavg()[0]
+    except Exception:
+        return None
+
+
+def load_level(v):
+    return "" if v is None else ("bad" if v >= LOAD_BAD else "warn" if v >= LOAD_WARN else "ok")
+
+
+def _load_tile(v):
+    lv = load_level(v)
+    return {"v": "—" if v is None else ("%d" % round(v) if v >= 10 else ("%.1f" % v).replace(".", ",")),
+            "lvl": "" if lv == "ok" else lv, "hint": load_human(v)}
+
+
+def load_human(v):
+    """Один людський рядок: що значить цифра."""
+    if v is None:
+        return "Навантаження невідоме"
+    n = ("%.1f" % v).replace(".", ",")
+    lv = load_level(v)
+    if lv == "bad":
+        return "Навантаження %s — Мак захлинається: задач удвічі більше, ніж ядер (8)" % n
+    if lv == "warn":
+        return "Навантаження %s — щільно: усі 8 ядер зайняті, може пригальмовувати" % n
+    return "Навантаження %s — спокійно: ядер (8) вистачає" % n
 
 
 def html_path():
@@ -64,6 +96,7 @@ def _load_block(free, swap, temp):
         "free": {"v": "—" if fr is None else "%d%%" % round(fr), "lvl": free_lvl},
         "swap": {"v": fmt_swap(swap), "lvl": swap_lvl},
         "temp": {"v": "—" if tp is None else "%d°C" % round(tp), "lvl": temp_lvl},
+        "load": _load_tile(read_load()),
     }
 
 
@@ -230,6 +263,7 @@ def build_state(inp):
     s["menu"] = {
         "ram": [["%s%s" % (n, " · для пошуку" if e else ""), sz] for n, sz, e in rows],
         "login": bool(g("login")), "therm": bool(g("therm")),
+        "loadbar": bool(g("loadbar")), "temp": (s.get("load") or {}).get("temp", {}).get("v") if (s.get("load") or {}).get("temp", {}).get("v") not in (None, "—") else "",
     }
     s["os"] = "on" if up else "start" if oll_starting else "off"
     s["chat_gen"] = bool(g("chat_gen")) and up
@@ -295,6 +329,13 @@ def dispatch(action, panel, ctx=None):
         cfg = ctx["load_cfg"]()
         cfg["autostart_login"] = bool(on and ok)
         ctx["save_cfg"](cfg)
+        return True
+    if action == "loadbar":
+        cfg = ctx["load_cfg"]()
+        cfg["tray_load"] = not bool(cfg.get("tray_load", True))
+        ctx["save_cfg"](cfg)
+        with contextlib.suppress(Exception):
+            panel._load_at = 0.0; panel._load_now = None; panel._set_load_title()
         return True
     if action == "therm":
         cfg = ctx["load_cfg"]()
@@ -383,7 +424,6 @@ class TrayPopover:
             return
         with contextlib.suppress(Exception):
             self._item.button().setImage_(img)
-            self._item.button().setTitle_("")
             self._icon_now = name
 
     # — показ —

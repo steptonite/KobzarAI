@@ -47,7 +47,12 @@ L = S(free=14, swap="900", temp=91)["load"]
 chk("RAM <15 → bad; своп у МБ; темп ≥90 → bad", L["free"]["lvl"] == "bad" and L["swap"]["v"] == "900 МБ" and L["temp"]["lvl"] == "bad", L)
 L = S(free="?", swap="?", temp=None)["load"]
 chk("нема даних → тире без падіння", L["free"]["v"] == L["swap"]["v"] == L["temp"]["v"] == "—", L)
-chk("норма — без кольору", all(v["lvl"] == "" for v in S()["load"].values()))
+with mock.patch.object(T, "read_load", return_value=2.0):
+    chk("норма — без кольору", all(v["lvl"] == "" for v in S()["load"].values()))
+for _v, _lv, _txt in ((2.0, "", "2,0"), (8.8, "warn", "8,8"), (17.4, "bad", "17")):
+    with mock.patch.object(T, "read_load", return_value=_v):
+        _t = S()["load"]["load"]
+    chk("навантаження %s → %r" % (_v, _lv), _t["lvl"] == _lv and _t["v"] == _txt and _t["hint"], _t)
 s = S(free=10)
 chk("пам'ять тисне → примітка з «Вивантажити модель»", any(n.get("action", {}).get("id") == "unload" for n in s["notes"]), s["notes"])
 chk("пам'ять тисне, моделі нема → без кнопки", not any("action" in n for n in S(free=10, loaded=[])["notes"]))

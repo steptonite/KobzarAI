@@ -123,7 +123,7 @@ function main(){
  else h+=`<div class="act">${s.primary?btn(s.primary,true):''}${(s.secondary||[]).length?`<div class="${s.secondary.length>1?'two':''}">${s.secondary.map(b=>btn(b,false)).join('')}</div>`:''}</div>`;
  h+=`<div class="grp">${svc('oll',s.oll)}${svc('tts',s.tts)}</div>`;
  const c=(l,m)=>`<div class="m"><span class="l">${l}</span><b class="${esc(m.lvl||'')} num">${esc(m.v)}</b></div>`;
- h+=`<div class="load">${c('RAM вільно',L.free)}${c('Своп',L.swap)}${c('Темп.',L.temp)}</div>`;
+ h+=`<div class="load">${c('RAM вільно',L.free)}${c('Своп',L.swap)}${c('Навантаження',L.load).replace('class="m"',`class="m" title="${esc(L.load.hint||'')}"`)}</div>`;
  (s.notes||[]).forEach(n=>{h+=`<div class="note"><span class="warn">${esc(n.text)}</span>${n.action?`<button class="btn b" data-a="${esc(n.action.id)}">${esc(n.action.label)}</button>`:''}</div>`});
  return h;
 }
@@ -133,7 +133,8 @@ function menu(){
  <div class="ram"><div class="z0">У RAM</div>${ram}</div>
  <button class="mi" data-a="unload"${(m.ram||[]).length?'':' aria-disabled="true"'}>Вивантажити модель з RAM</button>
  <button class="mi" role="switch" aria-checked="${m.login?'true':'false'}" data-a="login">Запускати разом із Mac<span class="sw"></span></button>
- <button class="mi" role="switch" aria-checked="${m.therm?'true':'false'}" data-a="therm">Пауза при перегріві<span class="sw"></span></button>
+ <button class="mi" role="switch" aria-checked="${m.therm?'true':'false'}" data-a="therm">Пауза при перегріві${m.temp?` <span class="z">· зараз ${esc(m.temp)}</span>`:''}<span class="sw"></span></button>
+ <button class="mi" role="switch" aria-checked="${m.loadbar?'true':'false'}" data-a="loadbar">Навантаження в рядку меню<span class="sw"></span></button>
  <button class="mi" data-a="settings">Налаштування…</button>
  <button class="mi q" data-a="quit">Вийти</button>`;
 }

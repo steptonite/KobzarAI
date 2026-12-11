@@ -5758,7 +5758,7 @@ class Panel(rumps.App):
             "chat_gen": bool(getattr(s, "_generating", False)),      # чат генерує відповідь (SettingsWindow)
             "voice": voice_label(self.voice), "free": free, "swap": swap,
             "loaded": loaded, "cooling": self._cooling,
-            "login": bool(cfg.get("autostart_login")), "therm": bool(cfg.get("thermal_on", True)),
+            "login": bool(cfg.get("autostart_login")), "therm": bool(cfg.get("thermal_on", True)), "loadbar": bool(cfg.get("tray_load", True)),
             "kbd": {"speak_sel": _ch("speak_sel"), "tts_pause": _ch("tts_pause")},
         }
         if not up:
@@ -5799,9 +5799,44 @@ class Panel(rumps.App):
                 img.setTemplate_(False)
             else:
                 img.setTemplate_(True)
-            btn.setImage_(img); self.title = ""
+            btn.setImage_(img)
             self._icon_now = (name, tint)
         except Exception: pass
+
+    def _set_load_title(self):
+        """11.12.2026: поруч зі значком — навантаження (load average за 1 хв) кольором стану.
+        Читаємо раз на 5 с, кнопку чіпаємо лише при зміні цифри чи кольору (не смикати MenuBarAgent)."""
+        now = time.time()
+        if now - getattr(self, "_load_at", 0.0) < 5.0:
+            return
+        self._load_at = now
+        try:
+            import tray_popover as _tp
+            btn = self._nsapp.nsstatusitem.button()
+            if not load_cfg().get("tray_load", True):       # вимкнено в «⋯» поповера
+                if getattr(self, "_load_now", None) != "off":
+                    btn.setTitle_(""); btn.setImagePosition_(1); btn.setToolTip_("KobzarAI")
+                    self._load_now = "off"
+                return
+            v = _tp.read_load()
+            if v is None:
+                return
+            txt = " %d" % round(v) if v >= 10 else (" %.1f" % v).replace(".", ",")
+            lvl = _tp.load_level(v)
+            if getattr(self, "_load_now", None) == (txt, lvl):
+                return
+            col = {"ok": NSColor.systemGreenColor(), "warn": NSColor.systemOrangeColor(),
+                   "bad": NSColor.systemRedColor()}.get(lvl, NSColor.labelColor())
+            from AppKit import NSAttributedString, NSForegroundColorAttributeName, NSFontAttributeName, NSFont
+            at = NSAttributedString.alloc().initWithString_attributes_(txt, {
+                NSForegroundColorAttributeName: col,
+                NSFontAttributeName: NSFont.monospacedDigitSystemFontOfSize_weight_(13.0, 0.3)})
+            btn.setAttributedTitle_(at)
+            btn.setImagePosition_(2)          # значок ліворуч, цифра праворуч
+            btn.setToolTip_(_tp.load_human(v))
+            self._load_now = (txt, lvl)
+        except Exception as e:
+            self._log("LOAD: %s" % e)
 
     def _probe_loop(self):
         """02.12.2026 «апка довго думає, підвисає»: опитування Ollama (HTTP до 2 с),
@@ -5952,6 +5987,7 @@ class Panel(rumps.App):
             self._set_menu_sym(tl, "thermometer.snowflake")
         tl._menuitem.setHidden_(not self._cooling)
         self._set_icon(up, tts)
+        self._set_load_title()
         hk = load_cfg().get("hotkeys", {})
         def _ch(act):
             c = fmt_hotkey(hk.get(act)); return "" if c == "—" else c
