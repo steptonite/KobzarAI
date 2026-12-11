@@ -20,7 +20,7 @@ from AppKit import (NSImage, NSSound, NSWindow, NSBackingStoreBuffered,
     NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName,
     NSBackgroundColorAttributeName, NSTrackingArea,
     NSTableView, NSTableColumn, NSProgressIndicator, NSSliderCell, NSBezierPath,
-    NSAlert, NSStackView, NSSwitch, NSLayoutConstraint,
+    NSAlert, NSStackView, NSSwitch, NSControl, NSLayoutConstraint,
     NSToolbar, NSToolbarItem, NSWindowToolbarStyleUnified,
     NSUserInterfaceLayoutOrientationVertical, NSUserInterfaceLayoutOrientationHorizontal,
     NSLayoutAttributeLeading, NSLayoutAttributeCenterY)
@@ -28,9 +28,13 @@ from Foundation import (NSObject, NSAutoreleasePool, NSMakeRect, NSMakeRange,
     NSMakeSize, NSMakePoint, NSProcessInfo, NSInsetRect, NSTimer)
 from AppKit import NSTableRowView, NSViewBoundsDidChangeNotification, NSWindowStyleMaskMiniaturizable
 from Foundation import NSNotificationCenter, NSIndexSet
-from Quartz import CAGradientLayer, CATransaction
+# 04.12.2026 (повільний запуск): `from Quartz import …` на старті тягнув усю Quartz.CoreGraphics
+# (замір: ~740 мс з 1540 мс імпортів панелі) заради двох класів, потрібних лише масці скролу чату.
+# Тепер імпорт ліниво, у місці використання; Hotkeys-потік і так вантажить Quartz у фоні.
 from WebKit import WKWebView, WKWebViewConfiguration
 from PyObjCTools import AppHelper
+# 04.12.2026 (трей v3): поповер замість rumps-меню. False (або KOBZAR_TRAY_POPOVER=0) → старе меню як було.
+TRAY_POPOVER = os.environ.get("KOBZAR_TRAY_POPOVER", "1").strip().lower() not in ("0", "false", "no", "off")
 import chatfiles as _cf       # 30.09: картки файлів, перегляд тексту, що бачить модель, drop, відео/звук
 
 # Необов'язкове доповнення: якщо поруч із цим файлом є тека addons/ з модулем kobzar_addon,
@@ -151,7 +155,24 @@ def _fetch_voices():
         import urllib.request as _u
         with _u.urlopen(f"http://127.0.0.1:{TTS_PORT}/voices", timeout=2) as r:
             d = _json.loads(r.read().decode("utf-8"))
-        names = list(d.get("multispeaker") or []) + list(d.get("single") or [])
+        names = list(d.get("own") or []) + list(d.get("multispeaker") or []) + list(d.get("single") or [])  # 02.12 own = голос Льоші першим
+        return names or _disk_voices()
+    except Exception:
+        return _disk_voices()
+
+
+def _disk_voices():
+    """02.12.2026: поки TTS-сервер не піднявся, список голосів беремо з ДИСКА
+    (voices/*.pt + filatov), а не з 4 захардкожених імен. Раніше після запуску
+    й до прогріву сервера в попапі лишалось 4 голоси — «після завантаження ТТС
+    пропадають купа голосів» (Льоша, мобайл 27.11 21:23)."""
+    try:
+        vd = os.path.join(TTS_DIR, "voices")
+        names = sorted(f[:-3] for f in os.listdir(vd) if f.endswith(".pt"))
+        if os.path.isfile(os.path.join(TTS_DIR, "filatov.pt")):
+            names.append("filatov")
+        if os.path.isfile(os.path.join(TTS_DIR, "lyosha", "style.pt")):
+            names.insert(0, "Олексій Степанов")   # власний голос першим, як у /voices own
         return names or VOICES_FALLBACK
     except Exception:
         return VOICES_FALLBACK
@@ -174,6 +195,66 @@ def refresh_voices():
     return VOICES
 VOICE_LABELS = {"filatov": "Filatov"}          # серверні ключі lowercase → людський підпис
 def voice_label(v): return VOICE_LABELS.get(v, v)
+PREVIEW_TEXT = ("Привіт. Це зразок мого голосу. "
+                "Перевіряю швидкість і паузу між реченнями. Один, два, три.")
+PREVIEW_DIR = os.path.expanduser("~/.local/kobzarai/voice_samples")
+OWN_VOICE = "Олексій Степанов"
+# 02.12.2026: пресети стилю власного голосу (сервер: поле style_preset, лише для own).
+STYLE_PRESETS = ["спокійно", "жваво", "виразно", "бомбить"]
+
+
+def style_preset():
+    v = (load_cfg().get("style_preset") or "спокійно").strip()
+    return v if v in STYLE_PRESETS else "спокійно"
+
+
+VYMOVA_PATH = os.path.expanduser("~/.local/kobzarai/vymova.json")
+_VYM = [0.0, []]
+
+
+def apply_vymova(text):
+    """Словник вимови користувача (02.12, ідея Льоші «як профілі в Писарі»):
+    ~/.local/kobzarai/vymova.json = {"як написано": "як читати"}. Ціле слово, без
+    регістру; діє на всі голоси до відправки на сервер. Файл перечитується при зміні."""
+    try:
+        mt = os.path.getmtime(VYMOVA_PATH)
+    except OSError:
+        return text
+    if mt != _VYM[0]:
+        try:
+            d = json.load(open(VYMOVA_PATH, encoding="utf-8"))
+            pats = []
+            for k in sorted(d, key=len, reverse=True):
+                if str(k).strip() and str(d[k]).strip():
+                    pats.append((re.compile(r"(?<!\w)" + re.escape(str(k)) + r"(?!\w)", re.I), str(d[k])))
+            _VYM[:] = [mt, pats]
+        except Exception:
+            _VYM[:] = [mt, []]
+    for rx, rep_ in _VYM[1]:
+        text = rx.sub(rep_, text)
+    return text
+
+
+def _own_extra(voice):
+    return {"style_preset": style_preset()} if voice == OWN_VOICE else {}
+
+
+def preview_path(voice, speed=1.0, pause=0.15):
+    """Файл наперед записаного зразка для голосу і поточних швидкості/паузи.
+    Власний голос (Олексій Степанов) — готовий lyosha/preview.wav від чату голосу,
+    якщо швидкість і пауза стандартні."""
+    if not voice:
+        return None
+    try:
+        sp, pz = round(float(speed), 2), round(float(pause), 2)
+    except Exception:
+        sp, pz = 1.0, 0.15
+    own = os.path.join(TTS_DIR, "lyosha", "preview.wav")
+    sty = style_preset() if voice == OWN_VOICE else ""
+    if voice == OWN_VOICE and sp == 1.0 and sty == "спокійно" and os.path.isfile(own):
+        return own
+    safe = re.sub(r'[/\\:]', "_", voice) + (f"__{sty}" if sty else "")
+    return os.path.join(PREVIEW_DIR, f"{safe}__s{sp:.2f}__p{pz:.2f}.wav")
 CONFIG = os.path.expanduser("~/.local/kobzarai/config.json")
 
 # дефолтні хоткеї: лише ⌃⌥ (виділене) і ⌃⌥⇧ (пауза); буфер/стоп — порожні
@@ -1275,11 +1356,36 @@ LP_HDR = 20    # висота group-заголовка над карткою
 LP_GAP = 10    # проміжок між контролями
 
 
+# 05.12.2026: системні елементи (меню, виділення тексту, фокус) беруть AppleAccentColor ПРОЦЕСУ.
+# Бурштин ≈ помаранчевий з палітри → вирівнюємо, щоб у вікні не було синього. cfg accent="system" — не чіпаємо.
+try:
+    from Foundation import NSUserDefaults as _NSUD
+    if str(load_cfg().get("accent", "amber")) != "system":
+        # NSArgumentDomain — найвищий пріоритет і НЕ пишеться на диск: жодних слідів у prefs,
+        # accent="system" після перезапуску повертає системний колір.
+        _ud = _NSUD.standardUserDefaults()
+        _arg = dict(_ud.volatileDomainForName_("NSArgumentDomain") or {})
+        _arg.update({"AppleAccentColor": 1, "AppleHighlightColor": "1.000000 0.874510 0.701961 Orange"})
+        _ud.setVolatileDomain_forName_(_arg, "NSArgumentDomain")
+except Exception:
+    pass
+
+
+_ACCENT_CACHE = [None]
+
+
 def accent_color():
     # Системний акцент macOS (Системні параметри → Вигляд → Акцентний колір).
     # Один колір на весь застосунок: наші кнопки/слайдери/кільця + рідні виділення
     # таблиці й меню збігаються автоматично, бо всі беруть controlAccentColor.
-    try: return NSColor.controlAccentColor()
+    # 05.12.2026: за замовчуванням бурштин як у треї/віджеті (#f4b445); cfg "accent": "system" → системний
+    try:
+        if _ACCENT_CACHE[0] is None:          # cfg читаємо раз (refresh кличе це щосекунди)
+            if str(load_cfg().get("accent", "amber")) == "system":
+                _ACCENT_CACHE[0] = NSColor.controlAccentColor()
+            else:
+                _ACCENT_CACHE[0] = NSColor.colorWithSRGBRed_green_blue_alpha_(0xf4 / 255.0, 0xb4 / 255.0, 0x45 / 255.0, 1.0)
+        return _ACCENT_CACHE[0]
     except Exception: return NSColor.systemBlueColor()
 
 
@@ -1338,7 +1444,7 @@ class ChatRowView(NSTableRowView):
             return
         inset = NSInsetRect(self.bounds(), 4, 1)
         path = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(inset, 7, 7)
-        NSColor.controlAccentColor().colorWithAlphaComponent_(0.18).set()
+        accent_color().colorWithAlphaComponent_(0.18).set()
         path.fill()
 
 
@@ -1359,9 +1465,9 @@ class _LibRowView(NSTableRowView):
             return
         inset = NSInsetRect(self.bounds(), 4, 2)
         path = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(inset, 7, 7)
-        NSColor.controlAccentColor().colorWithAlphaComponent_(0.22).set()
+        accent_color().colorWithAlphaComponent_(0.22).set()
         path.fill()
-        NSColor.controlAccentColor().colorWithAlphaComponent_(0.55).set()
+        accent_color().colorWithAlphaComponent_(0.55).set()
         path.setLineWidth_(1.0); path.stroke()
 
 
@@ -1397,6 +1503,40 @@ def apply_theme(name):
         NSApp.setAppearance_(NSAppearance.appearanceNamed_(m[name]) if name in m else None)
     except Exception:
         pass
+
+
+class _AmberSwitch(NSControl):
+    """05.12.2026: власний перемикач (NSSwitch малює системний акцент, який не перефарбувати).
+    Той самий API: state()/setState_/setTarget_action_/setEnabled_. Колір = accent_color()."""
+    def initWithFrame_(self, fr):
+        self = objc.super(_AmberSwitch, self).initWithFrame_(NSMakeRect(0, 0, 40, 24))
+        if self is None: return None
+        self._on = False
+        return self
+    def isFlipped(self): return True
+    def intrinsicContentSize(self): return NSMakeSize(40, 24)
+    def acceptsFirstMouse_(self, e): return True
+    def state(self): return 1 if self._on else 0
+    def setState_(self, v):
+        self._on = bool(v); self.setNeedsDisplay_(True)
+    def setEnabled_(self, f):
+        objc.super(_AmberSwitch, self).setEnabled_(f); self.setNeedsDisplay_(True)
+    def mouseDown_(self, e):
+        if not self.isEnabled(): return
+        self._on = not self._on; self.setNeedsDisplay_(True)
+        try: self.sendAction_to_(self.action(), self.target())
+        except Exception: pass
+    def drawRect_(self, r):
+        b = self.bounds(); w, h = b.size.width, b.size.height
+        k = 2.0
+        track = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(0, 1, w, h - 2), (h - 2) / 2, (h - 2) / 2)
+        (accent_color() if self._on else NSColor.tertiaryLabelColor()).setFill(); track.fill()
+        d = h - 2 - 2 * k
+        x = (w - d - k) if self._on else k
+        knob = NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(x, 1 + k, d, d))
+        NSColor.whiteColor().setFill(); knob.fill()
+        if not self.isEnabled():
+            NSColor.windowBackgroundColor().colorWithAlphaComponent_(0.45).setFill(); track.fill()
 
 
 class _AccentSliderCell(NSSliderCell):
@@ -1650,6 +1790,7 @@ class _FadeScrollView(NSScrollView):
             return None
         cv.setWantsLayer_(True)
         if self._fade_mask is None:
+            from Quartz import CAGradientLayer
             g = CAGradientLayer.layer()
             clear = NSColor.clearColor().CGColor()
             solid = NSColor.blackColor().CGColor()   # масці важлива лише alpha, не колір
@@ -1683,6 +1824,7 @@ class _FadeScrollView(NSScrollView):
         l1 = min(0.999, top_clear / h)
         l2 = min(1.0, solid_at / h)
         if l2 <= l1: l2 = min(1.0, l1 + 0.001)
+        from Quartz import CATransaction
         CATransaction.begin(); CATransaction.setDisableActions_(True)
         g.setLocations_([0.0, l1, l2, 1.0])
         g.setFrame_(NSMakeRect(b.origin.x, b.origin.y, w, h))
@@ -1791,6 +1933,31 @@ class _HoverButton(NSButton):
 
 
 # --- вікно налаштувань: голос/хоткеї + моделі (скляне) ---
+class _ThemeWatcher(NSObject):
+    """02.12.2026 (Льоша, мобайл 27.11 16:22): при АВТО-перемиканні світла→темна тема
+    вікно налаштувань лишалось із підкладкою старої теми (білий текст на світлому),
+    лікувалось лише ручним «Темна → Авто». Ловимо системну зміну теми і робимо те саме,
+    що й ручний вибір: перефарбувати підкладку і перезавантажити чат."""
+    def initWithPanel_(self, panel):
+        self = objc.super(_ThemeWatcher, self).init()
+        if self is None: return None
+        self.panel = panel
+        return self
+
+    def themeFlip_(self, note):
+        def later():
+            try:
+                st = self.panel._settings
+                if st is None or (load_cfg().get("theme") or "Авто") != "Авто":
+                    return
+                if getattr(st, "_glass", None) is not None:
+                    st._apply_transp(st._glass)
+                st._reload_web()
+            except Exception:
+                pass
+        threading.Timer(0.4, lambda: AppHelper.callAfter(later)).start()
+
+
 class SettingsWindow(NSObject):
     def initWithPanel_(self, panel):
         self = objc.super(SettingsWindow, self).init()
@@ -1924,21 +2091,26 @@ class SettingsWindow(NSObject):
         pop = getattr(self, "voice_pop", None)
         if pop is None:
             return
-        try:
-            names = refresh_voices()
-            titles = [voice_label(x) for x in names]
-            if list(pop.itemTitles()) == titles:
-                return
-            prev = pop.titleOfSelectedItem()
-            pop.removeAllItems()
-            pop.addItemsWithTitles_(titles)
-            want = voice_label(getattr(self.panel, "voice", None) or names[0])
-            for t in (want, prev):
-                if t and t in titles:
-                    pop.selectItemWithTitle_(t)
-                    break
-        except Exception:
-            pass                            # список голосів не має ламати відкриття вікна
+        def apply(names):
+            try:
+                titles = [voice_label(x) for x in names]
+                if list(pop.itemTitles()) == titles:
+                    return
+                prev = pop.titleOfSelectedItem()
+                pop.removeAllItems()
+                pop.addItemsWithTitles_(titles)
+                want = voice_label(getattr(self.panel, "voice", None) or names[0])
+                for t in (want, prev):
+                    if t and t in titles:
+                        pop.selectItemWithTitle_(t)
+                        break
+            except Exception:
+                pass                        # список голосів не має ламати відкриття вікна
+        def run():                          # 05.12: GET /voices (до 2 с) — не на головному потоці
+            try: names = refresh_voices()
+            except Exception: return
+            AppHelper.callAfter(apply, names)
+        threading.Thread(target=run, daemon=True).start()
 
     def windowWillClose_(self, note):
         self.is_open = False
@@ -2410,7 +2582,7 @@ class SettingsWindow(NSObject):
 
     @objc.python_method
     def _aswitch(self, on, action):
-        s = self._al(NSSwitch.alloc().init())
+        s = self._al(_AmberSwitch.alloc().init())
         s.setState_(1 if on else 0); s.setTarget_(self); s.setAction_(action)
         return s
 
@@ -2421,6 +2593,7 @@ class SettingsWindow(NSObject):
         if sel_title and sel_title in items: p.selectItemWithTitle_(sel_title)
         p.setTarget_(self); p.setAction_(action)
         p.widthAnchor().constraintGreaterThanOrEqualToConstant_(160).setActive_(True)
+        p.heightAnchor().constraintEqualToConstant_(28).setActive_(True)   # 05.12: одна висота 28
         return p
 
     @objc.python_method
@@ -2442,6 +2615,7 @@ class SettingsWindow(NSObject):
             except Exception: pass
         if danger:
             b._danger_title = title; b._paint(False)
+        b.heightAnchor().constraintEqualToConstant_(28).setActive_(True)   # 05.12: одна висота контролів 28
         return b
 
     @objc.python_method
@@ -2635,10 +2809,14 @@ class SettingsWindow(NSObject):
             self._arow(self._titled("KV-кеш 8-біт", "~вдвічі менше памʼяті (потребує Flash)"), self.opt_kv)])
         # — Термозахист (thermal.py читає config щоразу → діє одразу, і для Кобзаря, і для бібліотекаря) —
         self.th_on = self._aswitch(cfg.get("thermal_on", True), "thermOnToggled:")
-        self.th_now = self._albl(self._therm_now_txt(), gray=True)
+        self.th_now = self._albl("зчитую датчик…", gray=True)   # 05.12: IOHID-читання ~50 мс — у фон
+        def _th_bg():
+            txt = self._therm_now_txt()
+            AppHelper.callAfter(lambda: self.th_now.setStringValue_(txt))
+        threading.Thread(target=_th_bg, daemon=True).start()
         therm = self._section("Термозахист", [
             self._arow(self._titled("Пауза при перегріві",
-                                    "ембед і пошук чекають, поки Mac охолоне — у треї ❄️"), self.th_on),
+                                    "ембед і пошук чекають, поки Mac охолоне — видно в треї"), self.th_on),
             self._arow(self._titled("Поріг паузи",
                                     "продовження на 8° нижче · Air без кулера 90–92, Pro 100+"), self._atherm()),
             self._arow("Температура SoC зараз", self.th_now)])
@@ -2655,23 +2833,12 @@ class SettingsWindow(NSObject):
         # (librarian та ін.) через sqlite-vec. Внизу — альтернатива: своя тека з нуля.
         self._kb_index_paths = [""]                # 0 = «готового не використовувати»
         opts = ["— готовий індекс не обрано —"]
-        try:
-            import kb as _kbmod
-            for it in _kbmod.discover_indexes():
-                top = sorted(it["sources"].items(), key=lambda kv: -kv[1])[:2]
-                lbl = os.path.basename(os.path.dirname(it["path"])) or os.path.basename(it["path"])
-                tail = (" · " + ", ".join(s for s, _ in top)) if top else ""
-                opts.append("%s · %d фрагм%s" % (lbl, it["chunks"], tail))
-                self._kb_index_paths.append(it["path"])
-        except Exception:
-            pass
         self.kb_index_pop = self._apopup(opts, opts[0], "kbIndexChanged:")
-        if self.kb_index in self._kb_index_paths:
-            self.kb_index_pop.selectItemAtIndex_(self._kb_index_paths.index(self.kb_index))
         self.kb_field = self._afield("або тека з нотатками (.md, .txt) для власного індексу…")
         self.kb_field.setStringValue_(self.kb_folder)
         self.kb_field.setFont_(NSFont.monospacedSystemFontOfSize_weight_(11.5, 0.0))
-        self.kb_status = self._albl(self._kb_status_text(), gray=True)
+        self.kb_status = self._albl("перевіряю…" if (self.kb_index or self.kb_folder) else self._kb_status_text(), gray=True)
+        self._kb_probe_async()
         self.kb_browse_btn = self._abtn("", "browseKbDir:", symbol="folder", tip="Обрати теку…")
         self.kb_index_btn = self._abtn("Проіндексувати", "reindexKb:")
         kb_btns = self._hstack_pair(self.kb_browse_btn, self.kb_index_btn)
@@ -2707,7 +2874,7 @@ class SettingsWindow(NSObject):
     def _aslider_row(self, title, mn, mx, val, action, valfmt):
         """Рядок: лейбл · нативний слайдер (розпирається) · значення праворуч.
         Повертає (row, slider, value_label)."""
-        sl = self._al(NSSlider.alloc().init())
+        sl = self._al(_AccentSlider.alloc().init())
         sl.setMinValue_(mn); sl.setMaxValue_(mx); sl.setFloatValue_(float(val))
         sl.setContinuous_(True); sl.setTarget_(self); sl.setAction_(action)
         sl.setContentHuggingPriority_forOrientation_(1, NSUserInterfaceLayoutOrientationHorizontal)
@@ -2741,8 +2908,16 @@ class SettingsWindow(NSObject):
         listen = self._abtn("Прослухати", "previewVoice:")
         self.listen_btn = listen
         listen.heightAnchor().constraintEqualToConstant_(30).setActive_(True)
+        sty = self._apopup([x.capitalize() for x in STYLE_PRESETS],
+                           style_preset().capitalize(), "styleChanged:")
+        self.style_pop = sty
+        # 02.12 (Льоша): рядок стилю — лише коли вибрано голос, що вміє стилі (свій
+        # донавчений). Для решти голосів сервер стилів не має → рядок сховано.
+        self.style_row = self._arow("Стиль голосу", sty)
+        self.style_row.setHidden_(getattr(p, "voice", None) != OWN_VOICE)
         voc = self._section("Озвучення", [
-            self._arow("Голос моделі", voice), srow, vrow, prow,
+            self._arow("Голос моделі", voice),
+            self.style_row, srow, vrow, prow,
             self._arow("Зразок голосу", listen)])
         # — Режим озвучення (сегмент, що їде) —
         mode = SlidingSegment.alloc().initWithLabels_frame_(
@@ -2795,7 +2970,7 @@ class SettingsWindow(NSObject):
             c = f.cell(); c.setScrollable_(True); c.setWraps_(False); c.setLineBreakMode_(5)
         except Exception: pass
         f.setContentHuggingPriority_forOrientation_(250, NSUserInterfaceLayoutOrientationHorizontal)
-        f.heightAnchor().constraintEqualToConstant_(24).setActive_(True)
+        f.heightAnchor().constraintEqualToConstant_(28).setActive_(True)   # 05.12: одна висота контролів 28
         return f
 
     @objc.python_method
@@ -2863,7 +3038,7 @@ class SettingsWindow(NSObject):
         if not cfg.get("thermal_on", True):
             return "%.0f°C · захист вимкнено" % t
         ca = int(cfg.get("thermal_cool_at", 92))
-        return "%.0f°C · пауза з %d°C" % (t, ca) + ("  🔥" if t >= ca else "")
+        return "%.0f°C · пауза з %d°C" % (t, ca) + ("  · перегрів" if t >= ca else "")
 
     @objc.python_method
     def _actx(self):
@@ -3000,6 +3175,10 @@ class SettingsWindow(NSObject):
         self.pull_field = self._afield("qwen3:4b-instruct-2507-q4_K_M")
         self.pull_field.setStringValue_("qwen3:4b-instruct-2507-q4_K_M")
         self.pull_field.setDelegate_(self)
+        # 02.12 (скрін Льоші): після очищення порожнє поле стискалось до нуля ширини, і ✕
+        # опинявся зліва поза карткою. Поле тягнеться на всю ширину рядка й не менше 220.
+        self.pull_field.setContentHuggingPriority_forOrientation_(1, NSUserInterfaceLayoutOrientationHorizontal)
+        self.pull_field.widthAnchor().constraintGreaterThanOrEqualToConstant_(220).setActive_(True)
         # ✕ всередині поля справа — стерти весь текст одним кліком
         self.pull_clear = self._abtn("", "clearPull:", symbol="xmark", tip="Очистити")
         self.pull_clear.setBordered_(False)
@@ -3123,12 +3302,16 @@ class SettingsWindow(NSObject):
         """Поточний стан → словник для проштовхування у JS (заповнює контроли мокапа)."""
         cfg = load_cfg()
         p = self.panel
-        loaded = ps_loaded()
+        _t0 = time.time(); _tm = {}
+        # 03.12: перше відкриття після старту висіло ~хвилину — `ollama ps`/`ollama list` (CLI,
+        # timeout 20 с кожен) чекали Ollama, що саме стартує. Беремо кеш фонового _probe_loop.
+        _oup = ollama_up(5)   # Ollama ще не відповідає → CLI не кличемо (висне до 20 с), лише кеш
+        loaded = ps_loaded(30) if _oup else list(_PS_CACHE[1]); _tm["ps"] = time.time() - _t0
         loaded_txt = "—  (RAM вільна)"
         if loaded:
             nm = loaded[0].split("  ")[0].strip(); sz = ram_size(loaded[0])
             loaded_txt = nm + (f"  ·  {sz}" if sz else "")
-        ms = list_models()
+        _t1 = time.time(); ms = list_models(60) if _oup else list(_LS_CACHE[1]); _tm["list"] = time.time() - _t1
         sel = self.sel_model if self.sel_model in ms else (pick_chat_model(ms) if ms else None)
         # термозахист: поточна температура — щоб людина бачила, від чого її береже тумблер
         try:
@@ -3136,6 +3319,12 @@ class SettingsWindow(NSObject):
             _t = _th.read_max()
         except Exception:
             _t = None
+        _t1 = time.time(); _vs = [voice_label(x) for x in refresh_voices()]; _tm["voices"] = time.time() - _t1
+        _t1 = time.time(); _devs = [n for (n, u) in ([("Системний за замовч.", None)] + audio_outputs())]; _tm["audio"] = time.time() - _t1
+        _tot = time.time() - _t0
+        if _tot > 1.5:
+            try: p._log("SETTINGS: стан %.1f с (%s)" % (_tot, ", ".join("%s %.1f" % kv for kv in _tm.items())))
+            except Exception: pass
         thermal_now = ("Зараз: %.0f°C · пошук та індексація чекають, поки Mac охолоне" % _t
                        if _t is not None else
                        "Датчик температури недоступний на цьому Mac — пауза не спрацює")
@@ -3152,14 +3341,14 @@ class SettingsWindow(NSObject):
             "thermalNow": thermal_now,
             "chatsDir": chats_dir(),
             "modelsDir": models_dir(),
-            "voices": [voice_label(x) for x in refresh_voices()],
+            "voices": _vs,
             "voiceIdx": VOICES.index(p.voice) if p.voice in VOICES else 0,
             "speed": float(getattr(p, "speed", 1.0)),
             "volume": float(getattr(p, "volume", 0.85)),
             "pause": float(getattr(p, "pause", 0.15)),
             "ttsMode": {"base": 0, "stream": 1, "realtime": 2}.get(tts_mode(), 0),
             "ramUnload": int(cfg.get("ram_unload", 5)),
-            "devices": [n for (n, u) in ([("Системний за замовч.", None)] + audio_outputs())],
+            "devices": _devs,
             "outIdx": 0,
             "models": ms or [],
             "selModel": sel,
@@ -3384,7 +3573,7 @@ class SettingsWindow(NSObject):
             if not shown:
                 shown.append(1)
                 self._js("note(%s)" % json.dumps(
-                    "❄️ Mac перегрівся (%.0f°C) — пошук у базі на паузі кілька секунд, "
+                    "Mac перегрівся (%.0f°C) — пошук у базі на паузі кілька секунд, "
                     "щоб охолонути. Відповідь продовжиться сама." % t))
         try:
             _th.cooldown(cool_at=100, resume_at=95, max_cool=8, interval=2, on_wait=_wait)
@@ -3457,7 +3646,7 @@ class SettingsWindow(NSObject):
         lbl = getattr(self, "kb_status", None)
         if lbl is None:
             return
-        lbl.setStringValue_("❄️ Охолодження SoC %.0f°C — пауза %.0f с (індексація продовжиться)"
+        lbl.setStringValue_("Охолодження SoC %.0f°C — пауза %.0f с (індексація продовжиться)"
                             % (temp, waited))
 
     @objc.python_method
@@ -3477,6 +3666,15 @@ class SettingsWindow(NSObject):
         v = VOICES[idx] if 0 <= idx < len(VOICES) else VOICES[0]   # підпис→серверний ключ
         self.panel.voice = v
         cfg = load_cfg(); cfg["voice"] = v; save_cfg(cfg)
+        try: self.style_row.setHidden_(v != OWN_VOICE)
+        except Exception: pass
+
+    def styleChanged_(self, sender):
+        # діє лише на голос «Олексій Степанов»; інші голоси сервер не чіпає
+        i = sender.indexOfSelectedItem()
+        cfg = load_cfg()
+        cfg["style_preset"] = STYLE_PRESETS[i] if 0 <= i < len(STYLE_PRESETS) else "спокійно"
+        save_cfg(cfg)
 
     def speedChanged_(self, sender):
         sp = max(0.7, min(1.3, float(sender.floatValue())))
@@ -3520,8 +3718,21 @@ class SettingsWindow(NSObject):
             self.panel.stop_speech(None)
             self._preview_set(sender, "Прослухати", False)
             return
-        sample = ("Привіт. Це зразок мого голосу. "
-                  "Перевіряю швидкість і паузу між реченнями. Один, два, три.")
+        sample = PREVIEW_TEXT
+        # 02.12.2026 (Льоша): «тест прослухати голос має бути передзаписаний, щоб не
+        # чекати поки воно згенерується». Є готовий файл → граємо одразу, без сервера.
+        cached = preview_path(self.panel.voice, getattr(self.panel, "speed", 1.0),
+                              getattr(self.panel, "pause", 0.15))
+        if cached and os.path.isfile(cached):
+            self._preview_set(sender, "Зупинити", True)
+            def run_cached():
+                self.panel._play_file(cached)
+                while self.panel._state in ("playing", "paused"):
+                    time.sleep(0.15)
+                AppHelper.callAfter(self._preview_set, sender, "Прослухати", False)
+            threading.Thread(target=run_cached, daemon=True).start()
+            return
+        self.panel._preview_save_to = cached   # перший синтез цього голосу ляже в кеш
         cold = not tts_up()                  # сервер лежить → буде холодний старт ~20 c
         self._preview_set(sender, "Запускаю голос…" if cold else "Зупинити", True)
         def run():
@@ -3792,6 +4003,43 @@ rm -f "$0"
         if p.runModal() == 1:
             url = p.URLs()[0]
             self.models_field.setStringValue_(str(url.path()))
+
+    @objc.python_method
+    def _kb_probe_async(self):
+        """05.12.2026: пошук готових індексів і лічильник фрагментів — це COUNT/GROUP BY по sqlite
+        на сотні МБ (виміряно: ~48 с на головному потоці при першому відкритті вікна).
+        Тепер у фоні; у вікно результат лягає через callAfter."""
+        def run():
+            opts, paths, status = [], [], None
+            try:
+                import kb as _kbmod
+                for it in _kbmod.discover_indexes():
+                    top = sorted(it["sources"].items(), key=lambda kv: -kv[1])[:2]
+                    lbl = os.path.basename(os.path.dirname(it["path"])) or os.path.basename(it["path"])
+                    tail = (" · " + ", ".join(s for s, _ in top)) if top else ""
+                    opts.append("%s · %d фрагм%s" % (lbl, it["chunks"], tail))
+                    paths.append(it["path"])
+            except Exception:
+                pass
+            try:
+                if self.kb_index or self.kb_folder:
+                    status = self._kb_status_text()
+            except Exception:
+                pass
+            def apply():
+                try:
+                    pop = getattr(self, "kb_index_pop", None)
+                    if pop is not None and opts:
+                        self._kb_index_paths = [""] + paths
+                        pop.addItemsWithTitles_(opts)
+                        if self.kb_index in self._kb_index_paths:
+                            pop.selectItemAtIndex_(self._kb_index_paths.index(self.kb_index))
+                    if status is not None and getattr(self, "kb_status", None) is not None:
+                        self.kb_status.setStringValue_(status)
+                except Exception:
+                    pass
+            AppHelper.callAfter(apply)
+        threading.Thread(target=run, daemon=True).start()
 
     @objc.python_method
     def _kb_status_text(self):
@@ -4198,7 +4446,7 @@ rm -f "$0"
         if self.model_pop is None: return
         cur = self.sel_model
         self.model_pop.removeAllItems()
-        ms = list_models()
+        ms = list_models(60)
         if ms:
             self.model_pop.addItemsWithTitles_(ms)
         else:                                          # порожньо ≠ «нема»: розрізняй сервіс-офф
@@ -4686,6 +4934,15 @@ rm -f "$0"
                 self.panel._speak(str(txt))               # озвучити цю відповідь
             elif name == "open":                          # відкрити файл-джерело з видачі бази знань
                 p = str(txt)
+                # 02.12 (Льоша): .md з видачі відкриваємо прямо в Кобзарі з розміткою
+                # (жирний, заголовки, списки), а не сирим кодом у зовнішньому редакторі
+                if (p and os.path.isfile(p) and p.lower().endswith((".md", ".markdown"))
+                        and os.path.getsize(p) < 2_000_000):
+                    with open(p, encoding="utf-8", errors="replace") as fh:
+                        body = fh.read()
+                    body = re.sub(r"\A---\n.*?\n---\n", "", body, flags=re.S)   # frontmatter геть
+                    self._js("mdView(%s,%s)" % (json.dumps(os.path.basename(p)), json.dumps(body)))
+                    return
                 if p and os.path.exists(p):               # лише реальний наявний шлях
                     # .json/.log/… часто без зареєстрованого GUI-обробника — `open p` тоді
                     # мовчки нічого не робить → -t (текстовий редактор). Запускні типи
@@ -5132,6 +5389,9 @@ class Panel(rumps.App):
         self.voice = saved if saved else VOICES[0]
         try: self.speed = max(0.7, min(1.3, float(cfg.get("speed", 1.0))))
         except Exception: self.speed = 1.0
+        import playback as _pb
+        self.play_rate = _pb.clamp_rate(cfg.get("play_rate", 1.0))     # швидкість відтворення без зміни тону
+        self._hist = _pb.History(); self._back_req = False
         try: self.pause = max(0.0, min(0.6, float(cfg.get("pause", 0.15))))
         except Exception: self.pause = 0.15
         try: self.volume = max(0.0, min(1.0, float(cfg.get("volume", 0.85))))
@@ -5204,12 +5464,62 @@ class Panel(rumps.App):
         self.menu["settings"].set_callback(self.open_settings)
         self.menu["quit"].set_callback(self.quit_all)
         self.hotkeys = Hotkeys(self); self.hotkeys.start()
+        self._probe = None
+        threading.Thread(target=self._probe_loop, daemon=True).start()
         self.timer = rumps.Timer(self.refresh, 1); self.timer.start()
+        # 04.12: іконка трею ставилась лише першим тіком refresh (≥1 с після старту циклу) → до того
+        # у барі висів текст «KobzarAI». Разовий таймер 0.15 с ставить символ одразу.
+        def _first_icon(t):
+            t.stop()
+            if TRAY_POPOVER:
+                try: self._install_tray()
+                except Exception as ex: self._log(f"TRAY: install {ex}")
+            try: self._install_pill()
+            except Exception as ex: self._log(f"PILL: install {ex}")
+            try:
+                pr0 = getattr(self, "_probe", None)
+                self._set_icon(bool(pr0 and pr0[1]), bool(pr0 and pr0[2]))
+            except Exception: pass
+        self._first_icon_timer = rumps.Timer(_first_icon, 0.15); self._first_icon_timer.start()
         self._log("APP LAUNCH")
+        try:
+            from Foundation import NSDistributedNotificationCenter
+            self._theme_watch = _ThemeWatcher.alloc().initWithPanel_(self)
+            NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+                self._theme_watch, "themeFlip:", "AppleInterfaceThemeChangedNotification", None)
+        except Exception as ex:
+            self._log(f"THEME watch: {ex}")
         self._apply_autostart(cfg)
 
     def _apply_autostart(self, cfg):
         # Лише за явним opt-in у Налаштуваннях; запуск при ВІДКРИТТІ панелі, НЕ системний демон.
+        # 02.12.2026: «перезапустив — само не автозапустило оламу і ттс». Вихід вбиває
+        # Ollama/TTS ФОНОВИМ pkill; при швидкому перезапуску на старті сервіс ще «живий»
+        # (і старт пропускається), а за мить його добиває той pkill. Тому повторюємо
+        # перевірку через 4 і 12 с і пишемо все в app.log.
+        self._log(f"AUTOSTART: ollama={bool(cfg.get('autostart_ollama'))} "
+                  f"tts={bool(cfg.get('autostart_tts'))} "
+                  f"(зараз ollama_up={ollama_up()} tts_up={tts_up()})")
+        for d in (4, 12):
+            threading.Timer(d, lambda: AppHelper.callAfter(self._autostart_recheck)).start()
+        self._autostart_once(cfg)
+
+    def _autostart_recheck(self):
+        try: self._autostart_once(load_cfg(), late=True)
+        except Exception as ex: self._log(f"AUTOSTART recheck: {ex}")
+
+    def _autostart_once(self, cfg, late=False):
+        try:
+            if cfg.get("autostart_ollama") and not ollama_up() and not self._oll_stopped:
+                ok = self._start_ollama()
+                self._log(f"AUTOSTART: старт Ollama{' (повтор)' if late else ''} → {ok}")
+            if (cfg.get("autostart_tts") and not tts_up() and not self._tts_unloaded
+                    and not self._tts_starting):
+                self._start_tts_server()
+                self._log(f"AUTOSTART: старт TTS{' (повтор)' if late else ''}")
+        except Exception as ex:
+            self._log(f"AUTOSTART: помилка {ex}")
+        return
         try:
             if cfg.get("autostart_ollama") and not ollama_up():
                 self._start_ollama()   # без диска тихо поверне False; причину видно в меню
@@ -5389,11 +5699,85 @@ class Panel(rumps.App):
                 it.title = ""; it._menuitem.setHidden_(True)
 
     def _set_menu_sym(self, item, name):
+        # 20.11.2026: refresh() кличе це щосекунди — ставимо картинку лише при зміні (менше роботи MenuBarAgent)
+        if getattr(item, "_sym_now", None) == name:
+            return
+        item._sym_now = name
         try: item._menuitem.setImage_(self._menu_img(name))
         except Exception: pass
 
+    # --- трей-поповер v3 (tray_popover.py) ---
+    def _install_tray(self):
+        import tray_popover as _tp
+        ctx = {"load_cfg": load_cfg, "save_cfg": save_cfg, "set_login_item": set_login_item}
+        self._tray = _tp.TrayPopover(self, lambda: _tp.build_state(self._tray_inputs()), ctx)
+        ok = self._tray.install(self._nsapp.nsstatusitem)
+        self._log("TRAY: поповер %s" % ("увімкнено" if ok else "недоступний → меню"))
+        if not ok:
+            self._tray = None
+
+    # --- віджет озвучки (speech_pill.py): пігулка внизу екрана, поки Кобзар синтезує/читає ---
+    def _install_pill(self):
+        import speech_pill as _sp
+        import tray_popover as _tp
+        ctx = {"load_cfg": load_cfg, "save_cfg": save_cfg, "set_login_item": set_login_item}
+        def inputs():   # лише поля Panel, жодних опитувань
+            return {"speech": self._state, "pause_pending": bool(self._pause_pending),
+                    "voice": voice_label(self.voice), "rate": getattr(self, "play_rate", 1.0)}
+        self._pill = _sp.SpeechPill(self, inputs, ctx)
+        ok = self._pill.install()
+        self._log("PILL: віджет озвучки %s" % ("увімкнено" if ok else "недоступний"))
+        if not ok:
+            self._pill = None
+
+    def _tray_inputs(self, temp=True):
+        """Сирі факти для tray_popover.build_state — лише з кешів/полів Panel (жодних нових опитувань)."""
+        pr = getattr(self, "_probe", None)
+        pr = pr if isinstance(pr, tuple) and time.time() - pr[0] <= 15 else None
+        up = pr[1] if pr else bool(_UP_CACHE[1])
+        tts = pr[2] if pr else False
+        free, swap = (pr[3], pr[4]) if pr else ("?", "?")
+        cfg = load_cfg()
+        hk = cfg.get("hotkeys", {})
+        def _ch(act):
+            c = fmt_hotkey(hk.get(act)); return "" if c == "—" else c
+        loaded = list(_PS_CACHE[1]) if up else []
+        s = self._settings
+        gen = getattr(s, "gen_cancel", None) if s is not None else None
+        now = time.time()
+        d = {
+            "up": up, "tts": tts, "tts_starting": bool(self._tts_starting),
+            "tts_unloaded": bool(self._tts_unloaded),
+            "tts_err": bool((not tts) and (not self._tts_unloaded) and (not self._tts_starting)
+                            and self._tts_miss >= 3 and cfg.get("autostart_tts")),
+            "oll_stopped": bool(self._oll_stopped),
+            "oll_starting": bool((not up) and self._oll_restart_at and now - self._oll_restart_at < 45.0),
+            "loading": bool(up and gen is not None and not gen.is_set() and not loaded),
+            "speech": self._state, "pause_pending": bool(self._pause_pending),
+            "rate": getattr(self, "play_rate", 1.0),
+            "chat_gen": bool(getattr(s, "_generating", False)),      # чат генерує відповідь (SettingsWindow)
+            "voice": voice_label(self.voice), "free": free, "swap": swap,
+            "loaded": loaded, "cooling": self._cooling,
+            "login": bool(cfg.get("autostart_login")), "therm": bool(cfg.get("thermal_on", True)),
+            "kbd": {"speak_sel": _ch("speak_sel"), "tts_pause": _ch("tts_pause")},
+        }
+        if not up:
+            try:
+                b = ollama_blocker()
+                d["blocker"] = b[0] if b else None
+            except Exception: pass
+        if temp:
+            import tray_popover as _tp
+            d["temp"] = _tp.read_temp()
+        return d
+
     def _set_icon(self, up, tts):
         try:
+            tr = getattr(self, "_tray", None)
+            if tr is not None and tr.active:          # поповер веде значок сам (template з menubar_v3)
+                import tray_popover as _tp
+                tr.set_icon(_tp.icon_name(_tp.build_state(self._tray_inputs(temp=False))))
+                return
             if self._state == "synth":     name, tint = ("pause.fill" if self._pause_pending else "hourglass"), True
             elif self._state == "playing": name, tint = "waveform", True
             elif self._state == "paused":  name, tint = "pause.fill", True
@@ -5401,6 +5785,9 @@ class Panel(rumps.App):
             else:
                 name = "cpu.fill" if up else "cpu"
                 tint = tts
+            # 20.11.2026: іконку статус-айтема переставляємо лише при зміні (було щосекунди — смикало MenuBarAgent)
+            if getattr(self, "_icon_now", None) == (name, tint):
+                return
             btn = self._nsapp.nsstatusitem.button()
             img = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, "KobzarAI")
             if not img:
@@ -5413,10 +5800,35 @@ class Panel(rumps.App):
             else:
                 img.setTemplate_(True)
             btn.setImage_(img); self.title = ""
+            self._icon_now = (name, tint)
         except Exception: pass
 
+    def _probe_loop(self):
+        """02.12.2026 «апка довго думає, підвисає»: опитування Ollama (HTTP до 2 с),
+        TTS /health (до 4 с) і memory_pressure йшли НА ГОЛОВНОМУ потоці щосекунди.
+        Під свопом кожен тік вішав трей і вікно на секунди. Тепер опитує цей фоновий
+        потік, а refresh() лише читає готовий результат."""
+        while True:
+            try:
+                up = ollama_up(); tts = tts_up(); free, swap = mem()
+                self._probe = (time.time(), up, tts, free, swap)
+                # слоти RAM: свіжий `ollama ps` раз на 5 с тут, у фоні. Вікно й трей читають
+                # той самий кеш → не розходяться (скрін 02.12: трей «bge-m3», вікно «вільний»)
+                if up and time.time() - _PS_CACHE[0] > 5:
+                    ps_loaded(0)
+                elif not up:
+                    _PS_CACHE[:] = [time.time(), []]   # 04.12: Ollama лежить → нічого в RAM; CLI з головного потоку не кличемо
+            except Exception:
+                pass
+            time.sleep(1.0)
+
     def refresh(self, _):
-        up = ollama_up(POLL_UP); free, swap = mem(); tts = tts_up()
+        pr = getattr(self, "_probe", None)
+        if not isinstance(pr, tuple): pr = None
+        if pr is None or time.time() - pr[0] > 15:      # потік ще не встиг / завис → по-старому
+            up = ollama_up(POLL_UP); free, swap = mem(); tts = tts_up()
+        else:
+            _, up, tts, free, swap = pr
         # детект самопадіння/підняття Ollama (юзер: «лама сама випала, чому?»)
         if self._oll_was_up is not None and up != self._oll_was_up:
             self._log("Ollama " + ("UP" if up else
@@ -5439,6 +5851,8 @@ class Panel(rumps.App):
                 self._log("WATCHDOG: Ollama лежить → рестарт")
         if self._tts_starting and tts:
             self._tts_starting = False; self._tts_unloaded = False
+            try: self._pregen_previews()
+            except Exception: pass
         elif self._tts_starting and time.time() - self._tts_start_at > TTS_START_TIMEOUT:
             # Сервер так і не відповів (впав на старті, гейт власника, OOM): відпускаємо
             # «Голос запускається…», інакше він висів у меню вічно, а повторний старт
@@ -5545,7 +5959,7 @@ class Panel(rumps.App):
         except Exception: sw = 0.0
         self.menu["mem_line"].title = f"RAM вільно {free}% · swap {swap}M"
         self._set_menu_sym(self.menu["mem_line"], "exclamationmark.triangle") if sw > 3000 \
-            else self.menu["mem_line"]._menuitem.setImage_(None)
+            else (self.menu["mem_line"]._menuitem.setImage_(None), setattr(self.menu["mem_line"], "_sym_now", None))
         set_menu_title(self.menu["speak_sel"], "Озвучити виділене", _ch("speak_sel"))
         set_menu_title(self.menu["speak_clip"], "Озвучити буфер обміну", _ch("speak_clip"))
         set_menu_title(self.menu["tts_stop"], "Стоп озвучку", _ch("tts_stop"))
@@ -5568,7 +5982,13 @@ class Panel(rumps.App):
         else:
             self.menu["tts_toggle"].title = "Зупинити голос (TTS)" if tts else "Запустити голос (TTS)"
             self._set_menu_sym(self.menu["tts_toggle"], "stop.fill" if tts else "play.fill")
-        loaded = ps_loaded(POLL_OPEN if self._window_open() else POLL_IDLE)   # 26.10: без цієї змінної refresh падав NameError щосекунди з 01.10
+        # 26.10: без цієї змінної refresh падав NameError щосекунди з 01.10
+        # 04.12: `ollama ps` (CLI, до 20 с) з головного потоку не кличемо, поки живий фоновий _probe_loop,
+        # що освіжає цей самий кеш раз на 5 с; без проби — по-старому.
+        if pr is not None and time.time() - pr[0] <= 15:
+            loaded = list(_PS_CACHE[1])
+        else:
+            loaded = ps_loaded(POLL_OPEN if self._window_open() else POLL_IDLE)
         self._paint_ram_lines(loaded)
         if self._state == "synth":
             p, sym = ("Продовжити (стартує на паузі)", "play.fill") if self._pause_pending \
@@ -5613,6 +6033,9 @@ class Panel(rumps.App):
         # прибирає Ollama разом із KobzarAI при кожному перезапуску панелі
         # (TTS-лаунчер це вже робить — тут було пропущено)
         subprocess.Popen(["bash", START_OLLAMA], start_new_session=True)
+        # 02.12: watchdog через 2 с після автозапуску запускав ДРУГИЙ start-ollama.sh,
+        # поки перший ще гріється (app.log 13:58:08 → 13:58:10). Старт = точка відліку паузи.
+        self._oll_restart_at = time.time()
         _UP_CACHE[0] = 0.0              # трей має побачити старт одразу, а не з кешу
         self._oll_stopped = False       # будь-який старт знімає «навмисну зупинку»
         return True
@@ -5749,12 +6172,14 @@ class Panel(rumps.App):
         """Один шматок → NSSound (POST у TTS-сервер). None якщо скасовано/збій."""
         if gen != self._speak_gen: return None
         ch = strip_emoji(ch)                      # емоджі StyleTTS2 не озвучує — чистимо
+        is_preview = ch.strip() == PREVIEW_TEXT.strip()
+        ch = apply_vymova(ch)
         if not ch: return None                    # шматок був лише з емоджі
         payload = json.dumps({"model": "styletts2-ua", "input": ch,
                               "voice": self.voice,
                               "speed": getattr(self, "speed", 1.0),
                               "pause": getattr(self, "pause", 0.15),
-                              "group_chars": TTS_GROUP_CHARS}).encode()
+                              "group_chars": TTS_GROUP_CHARS, **_own_extra(self.voice)}).encode()
         req = urllib.request.Request(f"http://127.0.0.1:{TTS_PORT}/v1/audio/speech",
                                      payload, {"Content-Type": "application/json"})
         audio = urllib.request.urlopen(req, timeout=120).read()
@@ -5769,7 +6194,18 @@ class Panel(rumps.App):
             except Exception: pass
         f = tempfile.NamedTemporaryFile(suffix=".wav", delete=False); f.write(audio); f.close()
         self._last_tmp_wav = f.name
-        snd = NSSound.alloc().initWithContentsOfFile_byReference_(f.name, True)
+        dst = getattr(self, "_preview_save_to", None)
+        if dst and is_preview:
+            self._preview_save_to = None
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst + ".tmp", "wb") as w: w.write(audio)
+                os.replace(dst + ".tmp", dst)
+            except Exception: pass
+        import playback as _pb
+        snd = _pb.AVSnd.make(audio, getattr(self, "play_rate", 1.0))     # AVAudioPlayer: швидкість+назад
+        if snd is None:                                                  # збій AVFoundation → як раніше
+            snd = NSSound.alloc().initWithContentsOfFile_byReference_(f.name, True)
         if snd is not None:
             try: snd.setVolume_(float(getattr(self, "volume", 1.0)))
             except Exception: pass
@@ -5777,9 +6213,86 @@ class Panel(rumps.App):
             except Exception: pass
         return snd
 
+    def _play_file(self, path):
+        """Програти готовий WAV (зразок голосу) без TTS-сервера."""
+        self.stop_speech(None)
+        self._speak_gen += 1
+        gen = self._speak_gen
+        snd = NSSound.alloc().initWithContentsOfFile_byReference_(path, True)
+        if snd is None:
+            self._state = "idle"; return False
+        try: snd.setVolume_(float(getattr(self, "volume", 1.0)))
+        except Exception: pass
+        try: snd.setPlaybackDeviceIdentifier_(getattr(self, "out_device", None))
+        except Exception: pass
+        ok = self._play_sound(snd, gen)
+        if gen == self._speak_gen: self._state = "idle"
+        return ok
+
+    def _pregen_previews(self):
+        """Фоном, коли сервер уже живий і нічого не озвучуємо, записати зразки
+        голосів, яких ще нема в кеші (по одному, з паузами). Нового сервера НЕ піднімає."""
+        if getattr(self, "_pregen_running", False):
+            return
+        self._pregen_running = True
+        def run():
+            try:
+                for v in list(VOICES):
+                    p = preview_path(v, getattr(self, "speed", 1.0), getattr(self, "pause", 0.15))
+                    if not p or os.path.isfile(p):
+                        continue
+                    while self._state != "idle" or self._tts_active:
+                        time.sleep(2)
+                    if not tts_up():
+                        return
+                    payload = json.dumps({"model": "styletts2-ua", "input": PREVIEW_TEXT,
+                                          "voice": v, "speed": getattr(self, "speed", 1.0),
+                                          "pause": getattr(self, "pause", 0.15),
+                                          "group_chars": TTS_GROUP_CHARS, **_own_extra(v)}).encode()
+                    req = urllib.request.Request(f"http://127.0.0.1:{TTS_PORT}/v1/audio/speech",
+                                                 payload, {"Content-Type": "application/json"})
+                    try:
+                        audio = urllib.request.urlopen(req, timeout=120).read()
+                        if len(audio) > 1000:
+                            os.makedirs(PREVIEW_DIR, exist_ok=True)
+                            with open(p + ".tmp", "wb") as w: w.write(audio)
+                            os.replace(p + ".tmp", p)
+                    except Exception as ex:
+                        self._tts_log(f"PREGEN {v}: {ex}")
+                        return
+                    self._tts_last_use = time.time()
+                    time.sleep(3)
+            finally:
+                self._pregen_running = False
+        threading.Thread(target=run, daemon=True).start()
+
     def _play_sound(self, snd, gen):
-        """Програти й дочекатися кінця, поважаючи паузу/стоп. False = скасовано."""
+        """Програти й дочекатися кінця, поважаючи паузу/стоп. False = скасовано.
+        «Назад» (rewind_speech) повертає до попереднього шматка; після нього шматки, які відмотали,
+        грають знову по черзі, і лише тоді йдемо далі в чергу."""
         if gen != self._speak_gen: return False
+        cur = snd
+        while cur is not None:
+            r = self._play_one(cur, gen)
+            if r is False: return False
+            if r == "back":
+                prev = self._hist.go_back(cur)
+                if prev is None: prev = cur
+                self._pause_pending = (self._state == "paused")   # відмотали на паузі → лишаємось на паузі
+                cur = prev
+                continue
+            self._hist.finished(cur)
+            cur = self._hist.next_ahead()
+        return True
+
+    def _play_one(self, snd, gen):
+        """Один шматок. True = догрався, False = скасовано, 'back' = просили попередній."""
+        if gen != self._speak_gen: return False
+        self._back_req = False
+        rs = getattr(snd, "restart", None)
+        if rs: rs()
+        sr = getattr(snd, "set_rate", None)
+        if sr: sr(getattr(self, "play_rate", 1.0))
         self._snd = snd; snd.play()
         if self._pause_pending:                 # пауза озброєна під час синтезу — стартуємо вже на паузі
             self._pause_pending = False
@@ -5804,6 +6317,11 @@ class Panel(rumps.App):
                 try: snd.stop()
                 except Exception: pass
                 return False
+            if self._back_req:
+                self._back_req = False
+                try: snd.stop()
+                except Exception: pass
+                return "back"
             if self._state == "paused":
                 time.sleep(0.1); continue
             if not snd.isPlaying(): break
@@ -5988,7 +6506,9 @@ class Panel(rumps.App):
         self._live_buf = (self._live_buf + " " + sentence).strip() if getattr(self, "_live_buf", "") else sentence
         # РЕАЛТАЙМ > згладжування: перше речення — одразу (миттєвий старт), далі
         # зливаємо лише зовсім короткі фрагменти (<50), повноцінні речення йдуть негайно.
-        thresh = 1 if getattr(self, "_live_nflush", 0) == 0 else 50
+        # 02.12: перше речення-коротун («Тут нема.», 9 симв.) летіло окремим шматком →
+        # на короткому шматку дифузійний стиль дає ~5 с шуму «синтетика+дрель». Мінімум 30.
+        thresh = 30 if getattr(self, "_live_nflush", 0) == 0 else 50
         if len(self._live_buf) >= thresh:
             self._live_flush(gen)
 
@@ -6020,9 +6540,32 @@ class Panel(rumps.App):
         elif self._state == "paused":
             if self._snd.resume(): self._state = "playing"
 
+    def rewind_speech(self, _):
+        """«Назад»: шматок грає >2 с → з його початку; інакше попереднє речення (зіграні тримаємо до кінця озвучки)."""
+        import playback as _pb
+        snd = self._snd
+        if snd is None or self._state not in ("playing", "paused"): return
+        ct = snd.current_time() if hasattr(snd, "current_time") else 0.0
+        act = _pb.back_action(ct, self._hist.has_prev())
+        if act == "restart" and hasattr(snd, "restart"): snd.restart()
+        elif act == "prev": self._back_req = True
+
+    def cycle_rate(self, _):
+        """Швидкість 1× → 1,1× → 1,2× → 1,5× → 1×: миттєво на поточному шматку, без повторного синтезу."""
+        import playback as _pb
+        self.play_rate = _pb.next_rate(getattr(self, "play_rate", 1.0))
+        try:
+            cfg = load_cfg(); cfg["play_rate"] = self.play_rate; save_cfg(cfg)
+        except Exception: pass
+        snd = self._snd
+        if snd is not None and hasattr(snd, "set_rate"): snd.set_rate(self.play_rate)
+
     def stop_speech(self, _):
         self._speak_gen += 1            # скасувати будь-який синтез, що ще триває
         self._pause_pending = False
+        self._back_req = False
+        try: self._hist.clear()
+        except Exception: pass
         if self._snd is not None:
             try: self._snd.stop()
             except Exception: pass

@@ -150,7 +150,11 @@ svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:
 .typing i:nth-child(2){animation-delay:.15s;} .typing i:nth-child(3){animation-delay:.3s;}
 @keyframes bo{0%,80%,100%{opacity:.3;transform:translateY(0);}40%{opacity:1;transform:translateY(-2px);}}
 .hit{padding:8px 0;border-bottom:1px solid var(--line);} .hit:last-child{border:0;}
-.hit .hk{color:var(--accent);font-weight:500;} .hit .hx{color:var(--muted);white-space:pre-wrap;}
+.hit .hk{color:var(--accent);font-weight:500;} .hit .hx{color:var(--muted);}
+#mdv{position:fixed;inset:0;z-index:50;background:var(--bg,#fff);display:none;flex-direction:column;}
+#mdv.on{display:flex;} #mdv .mh{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line,rgba(127,127,127,.2));font-weight:600;}
+#mdv .mh span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} #mdv .mh button{border:0;background:none;font-size:18px;cursor:pointer;color:inherit;}
+#mdv .mb{overflow:auto;padding:16px 22px;line-height:1.5;}
 .note{align-self:center;font-size:12px;color:var(--faint);padding:2px 10px;}
 /* 26.09: медіа у відповідях — картинка/відео/файл-чіп */
 .media-img{max-width:100%;max-height:min(70vh,560px);object-fit:contain;border-radius:10px;display:block;margin:6px 0;cursor:pointer;}
@@ -497,8 +501,13 @@ function kbLine(d,o){if(!d||!o)return;var old=d.querySelector('.kbl');if(old)old
 function aiKb(o){if(aiEl)kbLine(aiEl,o);}
 function aiHits(arr){if(!aiEl)aiStart('база знань');var h='',raw='';
  arr.forEach(function(it){var k=it.path?'<a class="hk" href="'+esc(it.path)+'">'+esc(it.tag)+'</a>':'<span class="hk">'+esc(it.tag)+'</span>';
-  h+='<div class="hit">'+k+'<div class="hx">'+esc(it.text||'')+'</div></div>';raw+=it.tag+'\n'+(it.text||'')+'\n\n';});
+  h+='<div class="hit">'+k+'<div class="hx">'+md(it.text||'')+'</div></div>';raw+=it.tag+'\n'+(it.text||'')+'\n\n';});
  aiEl.querySelector('.body').innerHTML=h;aiRaw=raw;scr();}
+function mdView(title,text){var v=document.getElementById('mdv');
+ if(!v){v=document.createElement('div');v.id='mdv';v.innerHTML='<div class="mh"><span></span><button title="Закрити">✕</button></div><div class="mb"></div>';
+  document.body.appendChild(v);v.querySelector('button').onclick=function(){v.classList.remove('on');};
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')v.classList.remove('on');});}
+ v.querySelector('.mh span').textContent=title;v.querySelector('.mb').innerHTML=md(text||'');v.querySelector('.mb').scrollTop=0;v.classList.add('on');}
 function note(t){el('note').textContent=t;scr(true);}
 function loadMsgs(arr){clearAll();if(!arr.length){showEmpty(true);return;}showEmpty(false);
  arr.forEach(function(m){if(m.r=='user')addUser(m.c,m.att,m.fn);else{var d=addAI(m.c,m.m||'',!m.x);if(m.kb)kbLine(d,m.kb);}});

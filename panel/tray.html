@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Кобзар — трей</title>
+<style>
+/* Вміст поповера кладеться прямо на системний матеріал NSPopover: жодної власної підкладки,
+   картки з радіусом на квадратному фоні й тіней-«вікон» тут нема (04.12: «видно прямокутні кути»). */
+:root{
+ --line:rgba(60,60,67,.16);--tx:#1d1d1f;--mut:rgba(60,60,67,.72);--track:rgba(120,120,128,.22);--fill:rgba(120,120,128,.14);
+ --green:#1f8a3e;--orange:#a85600;--red:#d92d20;--gbar:#34c759;--obar:#ff9500;--rbar:#ff3b30;
+ --acc:#f4b445;--acc-tx:#1d1d1f;--accbar:#e8a02c;--focus:#8a5a00;--s1:13px;--s2:15px;--s3:17px}
+@media (prefers-color-scheme:dark){:root:not(.light){
+ --line:rgba(84,84,88,.6);--tx:#f5f5f7;--mut:rgba(235,235,245,.72);--track:rgba(120,120,128,.4);--fill:rgba(120,120,128,.26);
+ --green:#30d158;--orange:#ff9f0a;--red:#ff6961;--gbar:#30d158;--obar:#ff9f0a;--rbar:#ff453a;--accbar:#f4b445;--focus:#f4b445}}
+:root.dark{
+ --line:rgba(84,84,88,.6);--tx:#f5f5f7;--mut:rgba(235,235,245,.72);--track:rgba(120,120,128,.4);--fill:rgba(120,120,128,.26);
+ --green:#30d158;--orange:#ff9f0a;--red:#ff6961;--gbar:#30d158;--obar:#ff9f0a;--rbar:#ff453a;--accbar:#f4b445;--focus:#f4b445}
+*{box-sizing:border-box;margin:0}
+html,body{background:transparent;overflow:hidden}
+body{width:340px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;color:var(--tx);-webkit-font-smoothing:antialiased;-webkit-user-select:none;cursor:default}
+#root{padding:16px 16px 12px}
+.num{font-variant-numeric:tabular-nums}.mut{color:var(--mut)}
+button{font:inherit;color:inherit}
+button:focus-visible,[role=switch]:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.hd{display:flex;align-items:flex-start;gap:8px;min-height:44px}
+.hd .t{flex:1;min-width:0;padding-top:2px}
+.h1{font-size:var(--s3);font-weight:600;letter-spacing:-.01em;line-height:1.25;display:flex;gap:8px;align-items:center}
+.sub{margin-top:2px;color:var(--mut);overflow-wrap:anywhere}
+.dot{width:10px;height:10px;border-radius:50%;flex:none;background:var(--gbar)}
+.dot.w{background:var(--obar)}.dot.r{background:var(--rbar)}.dot.a{background:var(--accbar)}.dot.g{background:var(--mut);opacity:.55}
+.more-b{width:32px;height:32px;margin:0 -4px 0 0;border:0;background:none;border-radius:16px;cursor:pointer;display:grid;place-items:center;flex:none}
+.more-b:hover,.more-b[aria-expanded=true]{background:var(--fill)}
+.more-b svg{width:18px;height:18px}
+svg.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.btn.p svg.ic.f,.btn svg.ic.f{fill:currentColor}.btn svg.ic.f.x{stroke-width:1.2}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;border:0;background:var(--fill);color:var(--tx);font-weight:500;padding:0 16px;min-height:40px;border-radius:10px;cursor:pointer;white-space:nowrap;width:100%}
+.btn.p{background:var(--acc);color:var(--acc-tx);font-weight:600;min-height:42px;font-size:14px}
+.act.row{grid-template-columns:1.35fr 1fr}.act.row.cmp{gap:6px}.act.row .btn.sq{padding:0;min-width:0;font-weight:600;font-size:13px;font-variant-numeric:tabular-nums}.act.row .btn{padding:0 10px}
+.btn:active{transform:scale(.98)}
+.btn[aria-disabled=true]{opacity:.45;cursor:default}
+.kbd{font-size:12px;font-weight:500;opacity:.72;letter-spacing:.02em}
+.act{margin-top:12px;display:grid;gap:8px}
+.act .two{min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.prog{margin-top:12px}
+.seg3{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.seg3 i{height:6px;border-radius:3px;background:var(--track)}.seg3 i.ok{background:var(--gbar)}.seg3 i.cur{background:var(--accbar)}
+.steps{margin-top:8px;display:grid;gap:4px}
+.steps div{display:flex;align-items:center;gap:8px;min-height:24px}
+.steps .st{margin-left:auto;font-weight:600}
+.ok{color:var(--green)}.warn{color:var(--orange)}.bad{color:var(--red)}
+.note{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line);margin-top:8px;min-height:44px}
+.note span{flex:1;min-width:0}
+.note .b{width:auto;min-height:32px;padding:4px 12px;font-size:12px;font-weight:600;border-radius:8px;flex:none}
+.wave{display:flex;gap:3px;align-items:center;height:16px;flex:none}
+.wave i{width:3px;height:100%;border-radius:2px;background:var(--accbar);transform:scaleY(.35);animation:w 1s ease-in-out infinite}
+.wave i:nth-child(2){animation-delay:.15s}.wave i:nth-child(3){animation-delay:.3s}.wave i:nth-child(4){animation-delay:.45s}.wave i:nth-child(5){animation-delay:.6s}
+.still .wave i{animation:none}.still .wave i:nth-child(1){transform:scaleY(.4)}.still .wave i:nth-child(2){transform:scaleY(.75)}.still .wave i:nth-child(3){transform:scaleY(1)}.still .wave i:nth-child(4){transform:scaleY(.65)}.still .wave i:nth-child(5){transform:scaleY(.35)}
+.wave.s i{animation:none;transform:scaleY(.4)}
+@keyframes w{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
+@media (prefers-reduced-motion:reduce){.wave i{animation:none;transform:scaleY(.6)}}
+.grp{margin-top:12px;border-top:1px solid var(--line)}
+.svc{display:flex;align-items:center;gap:8px;min-height:52px;border-bottom:1px solid var(--line)}
+.svc .t{flex:1;min-width:0}.svc .n{font-size:var(--s2);font-weight:600}.svc .s{color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s.bad{color:var(--red)}.s.warn{color:var(--orange)}
+.sw2{width:52px;height:44px;border:0;background:none;position:relative;cursor:pointer;flex:none;margin-right:-6px}
+.sw2::before{content:"";position:absolute;left:7px;top:10px;width:38px;height:24px;border-radius:12px;background:var(--track)}
+.sw2 i{position:absolute;top:12px;left:9px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .15s}
+.sw2[aria-checked=true]::before{background:var(--gbar)}.sw2[aria-checked=true] i{transform:translateX(16px)}
+.sw2[aria-disabled=true]{opacity:.45;cursor:default}
+.load{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px 0 0}
+.load .m{display:flex;flex-direction:column}.load .l{color:var(--mut);font-size:12px}.load b{font-size:var(--s3);font-weight:600}
+.load b.warn{color:var(--orange)}.load b.bad{color:var(--red)}
+/* «⋯»: той самий поповер, інша сторінка — не плаваюча картка */
+.mh{display:flex;align-items:center;gap:4px;min-height:44px;margin:-4px 0 4px}
+.mh .back{border:0;background:none;border-radius:10px;min-height:44px;padding:0 12px 0 8px;margin-left:-8px;cursor:pointer;font-size:var(--s2);font-weight:600;display:flex;align-items:center;gap:4px}
+.mh .back:hover{background:var(--fill)}
+.ram{padding:4px 0 8px;color:var(--mut)}
+.ram .z0{font-size:12px;font-weight:600;margin-bottom:2px}
+.ram div.r{display:flex;gap:8px}.ram b{color:var(--tx);font-weight:600}.ram .z{margin-left:auto;white-space:nowrap}
+.mi{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;border:0;background:none;text-align:left;cursor:pointer;font-size:var(--s2);border-top:1px solid var(--line)}
+.mi[aria-disabled=true]{opacity:.45;cursor:default}
+.mi .sw{margin-left:auto;width:38px;height:24px;border-radius:12px;background:var(--track);position:relative;flex:none}
+.mi .sw::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .15s}
+.mi[aria-checked=true] .sw{background:var(--gbar)}.mi[aria-checked=true] .sw::after{transform:translateX(14px)}
+.mi.q{color:var(--red)}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="root"></div>
+<script>
+const $=id=>document.getElementById(id);
+const post=(a,v)=>{try{window.webkit.messageHandlers.kobzar.postMessage({a:a,v:v})}catch(e){(window.__posted=window.__posted||[]).push({a:a,v:v})}};
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let S=null,menuOpen=false;
+const IC={dots:'<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
+ chev:'<path d="M15 6l-6 6 6 6"/>',
+ pause:'<rect x="6.5" y="5" width="3.6" height="14" rx="1.2"/><rect x="13.9" y="5" width="3.6" height="14" rx="1.2"/>',
+ play:'<path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z"/>',
+ stop:'<rect x="6" y="6" width="12" height="12" rx="2.4"/>',
+ back:'<path d="M11.2 6.6v10.8a.7.7 0 0 1-1.1.6L3.5 12.6a.7.7 0 0 1 0-1.2l6.6-5.4a.7.7 0 0 1 1.1.6z"/><path d="M20.2 6.6v10.8a.7.7 0 0 1-1.1.6l-6.6-5.4a.7.7 0 0 1 0-1.2l6.6-5.4a.7.7 0 0 1 1.1.6z"/>'};
+const FILLED={pause:1,play:1,stop:1,back:1};
+const I=n=>`<svg class="ic${FILLED[n]?' f':''}${n==='stop'?' x':''}" viewBox="0 0 24 24" aria-hidden="true">${IC[n]}</svg>`;
+const more=I('dots');
+const wave=c=>`<span class="wave ${c||''}" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>`;
+const lead=s=>s.lead==='wave'?wave():s.lead==='wave-s'?wave('s'):`<span class="dot ${esc(s.dot||'')}"></span>`;
+function btn(b,primary){
+ if(b.compact)return `<button class="btn sq${b.text?' tx':''}" data-a="${esc(b.id)}" aria-label="${esc(b.label)}" title="${esc(b.label)}">${b.text?esc(b.text):I(b.icon)}</button>`;
+ return `<button class="btn${primary?' p':''}" data-a="${esc(b.id)}"${b.disabled?' aria-disabled="true"':''}>${b.icon?I(b.icon):''}${esc(b.label)}${b.kbd?`<span class="kbd">${esc(b.kbd)}</span>`:''}</button>`;
+}
+function svc(key,x){
+ return `<div class="svc"><div class="t"><div class="n">${esc(x.name)}</div><div class="s ${esc(x.subc||'')}">${esc(x.sub)}</div></div>
+ <button class="sw2" role="switch" aria-checked="${x.on?'true':'false'}" aria-label="${esc(x.name)}" data-a="${key}"${x.busy?' aria-disabled="true"':''}><i></i></button></div>`;
+}
+function steps(s){
+ if(!s.steps||!s.steps.length)return'';
+ return `<div class="prog"><div class="seg3">${s.steps.map(x=>`<i class="${x.st==='ok'?'ok':x.st==='cur'?'cur':''}"></i>`).join('')}</div>
+ <div class="steps">${s.steps.map(x=>`<div><span>${esc(x.txt)}</span><span class="st ${x.st==='ok'?'ok':x.st==='cur'?'warn':'mut'}">${x.st==='ok'?'готово':x.st==='cur'?'…':'чекає'}</span></div>`).join('')}</div></div>`;
+}
+function main(){
+ const s=S,L=s.load;
+ let h=`<div class="hd"><div class="t"><div class="h1">${lead(s)}<span>${esc(s.title)}</span></div><div class="sub">${esc(s.sub)}</div></div>
+ <button class="more-b" id="moreb" aria-haspopup="menu" aria-expanded="false" aria-label="Ще">${more}</button></div>`;
+ h+=steps(s);
+ if(s.st==='speak')h+=`<div class="act row${(s.secondary||[]).some(b=>b.compact)?' cmp':''}"${(s.secondary||[]).some(b=>b.compact)?` style="grid-template-columns:1fr repeat(${s.secondary.length},44px)"`:''}>${btn(s.primary,true)}${(s.secondary||[]).map(b=>btn(b,false)).join('')}</div>`;
+ else h+=`<div class="act">${s.primary?btn(s.primary,true):''}${(s.secondary||[]).length?`<div class="${s.secondary.length>1?'two':''}">${s.secondary.map(b=>btn(b,false)).join('')}</div>`:''}</div>`;
+ h+=`<div class="grp">${svc('oll',s.oll)}${svc('tts',s.tts)}</div>`;
+ const c=(l,m)=>`<div class="m"><span class="l">${l}</span><b class="${esc(m.lvl||'')} num">${esc(m.v)}</b></div>`;
+ h+=`<div class="load">${c('RAM вільно',L.free)}${c('Своп',L.swap)}${c('Темп.',L.temp)}</div>`;
+ (s.notes||[]).forEach(n=>{h+=`<div class="note"><span class="warn">${esc(n.text)}</span>${n.action?`<button class="btn b" data-a="${esc(n.action.id)}">${esc(n.action.label)}</button>`:''}</div>`});
+ return h;
+}
+function menu(){
+ const m=S.menu,ram=(m.ram||[]).length?m.ram.map(r=>`<div class="r"><b>${esc(r[0])}</b><span class="z">${esc(r[1])}</span></div>`).join(''):'<div class="r">Модель не в RAM</div>';
+ return `<div class="mh"><button class="back" id="backb" aria-label="Назад">${I('chev')}Назад</button></div>
+ <div class="ram"><div class="z0">У RAM</div>${ram}</div>
+ <button class="mi" data-a="unload"${(m.ram||[]).length?'':' aria-disabled="true"'}>Вивантажити модель з RAM</button>
+ <button class="mi" role="switch" aria-checked="${m.login?'true':'false'}" data-a="login">Запускати разом із Mac<span class="sw"></span></button>
+ <button class="mi" role="switch" aria-checked="${m.therm?'true':'false'}" data-a="therm">Пауза при перегріві<span class="sw"></span></button>
+ <button class="mi" data-a="settings">Налаштування…</button>
+ <button class="mi q" data-a="quit">Вийти</button>`;
+}
+function render(){
+ if(!S)return;
+ $('root').innerHTML=menuOpen?menu():main();
+ $('root').querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{if(b.getAttribute('aria-disabled')==='true')return;post(b.dataset.a)});
+ const mb=$('moreb');if(mb)mb.onclick=()=>{menuOpen=true;render();const bb=$('backb');bb&&bb.focus()};
+ const bb=$('backb');if(bb)bb.onclick=()=>{menuOpen=false;render();const m2=$('moreb');m2&&m2.focus()};
+ if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.kobzar)post('h',$('root').offsetHeight);
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&menuOpen){menuOpen=false;render()}});
+window.kz={
+ set(st){S=typeof st==='string'?JSON.parse(st):st;render()},
+ dark(v){document.documentElement.classList.toggle('dark',v===true);document.documentElement.classList.toggle('light',v===false)},
+ reset(){menuOpen=false;render()},
+ openMenu(){menuOpen=true;render()},
+ still(){document.body.classList.add('still')}
+};
+window.kzH=()=>$('root').offsetHeight;
+</script></body></html>

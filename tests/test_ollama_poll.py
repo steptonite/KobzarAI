@@ -28,7 +28,9 @@ chk("2 хв лише трею → ≤2 виклики", calls[0] <= 2, calls[0])
 calls[0] = 0; ps(); ps()
 chk("дія без max_age бере свіже щоразу", calls[0] == 2, calls[0])
 
-ages = re.findall(r"ps_loaded\((\d+)\)|_update_loaded\(max_age=(\d+)\)|age = (\d+) if timer", src)
+# 04.12: фоновий _probe_loop (не головний потік) освіжає ps_loaded(0) раз на 5 с — це не таймерний шлях трею
+src_timer = re.sub(r"    def _probe_loop\(self\):.*?\n    def refresh\(self, _\):", "    def refresh(self, _):", src, flags=re.S)
+ages = re.findall(r"ps_loaded\((\d+)\)|_update_loaded\(max_age=(\d+)\)|age = (\d+) if timer", src_timer)
 chk("у коді нема таймерних шляхів з числом <30 с", not [a for t in ages for a in t if a and int(a) < 30], ages)
 chk("сховане вікно не опитує", "if self.win is None or not self.is_open:" in src)
 # 28.10: перевірка «чи жива Оллама» (/api/version) з таймера трея — не щосекунди
