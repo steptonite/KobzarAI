@@ -29,8 +29,20 @@ START_WINDOW = 45.0     # с після команди старту Ollama, по
 FREE_WARN, FREE_BAD = 25, 15
 SWAP_WARN_MB = 3000
 TEMP_WARN, TEMP_BAD = 80, 90
-# 11.12.2026 навантаження = load average за 1 хв (те, що пише uptime). Ядер 8: до 8 спокійно, 8–16 щільно, ≥16 захлинається.
-LOAD_WARN, LOAD_BAD = 8.0, 16.0
+# 11.12.2026 навантаження = load average за 1 хв (те, що пише uptime). Пороги від числа ядер N цього Мака:
+# до N спокійно, N–2N щільно, ≥2N захлинається.
+
+
+def _cores():
+    return os.cpu_count() or 8
+
+
+def _cores_word(n):
+    if n % 10 == 1 and n % 100 != 11:
+        return "ядро"
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return "ядра"
+    return "ядер"
 
 
 def read_load():
@@ -41,7 +53,8 @@ def read_load():
 
 
 def load_level(v):
-    return "" if v is None else ("bad" if v >= LOAD_BAD else "warn" if v >= LOAD_WARN else "ok")
+    n = _cores()
+    return "" if v is None else ("bad" if v >= 2 * n else "warn" if v >= n else "ok")
 
 
 def _load_tile(v):
@@ -56,11 +69,13 @@ def load_human(v):
         return "Навантаження невідоме"
     n = ("%.1f" % v).replace(".", ",")
     lv = load_level(v)
+    c = _cores()
+    w = _cores_word(c)
     if lv == "bad":
-        return "Навантаження %s — Мак захлинається: задач удвічі більше, ніж ядер (8)" % n
+        return "Навантаження %s — Мак захлинається: задач удвічі більше, ніж ядер (%d)" % (n, c)
     if lv == "warn":
-        return "Навантаження %s — щільно: усі 8 ядер зайняті, може пригальмовувати" % n
-    return "Навантаження %s — спокійно: ядер (8) вистачає" % n
+        return "Навантаження %s — щільно: усі %d %s зайняті, може пригальмовувати" % (n, c, w)
+    return "Навантаження %s — спокійно: ядер (%d) вистачає" % (n, c)
 
 
 def html_path():

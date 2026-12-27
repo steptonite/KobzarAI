@@ -50,9 +50,22 @@ chk("нема даних → тире без падіння", L["free"]["v"] == 
 with mock.patch.object(T, "read_load", return_value=2.0):
     chk("норма — без кольору", all(v["lvl"] == "" for v in S()["load"].values()))
 for _v, _lv, _txt in ((2.0, "", "2,0"), (8.8, "warn", "8,8"), (17.4, "bad", "17")):
-    with mock.patch.object(T, "read_load", return_value=_v):
+    with mock.patch.object(T, "read_load", return_value=_v), mock.patch.object(T.os, "cpu_count", return_value=8):
         _t = S()["load"]["load"]
     chk("навантаження %s → %r" % (_v, _lv), _t["lvl"] == _lv and _t["v"] == _txt and _t["hint"], _t)
+# ── пороги й тексти від числа ядер ──
+for _n, _cases in ((8, ((7.9, "ok"), (8.0, "warn"), (15.9, "warn"), (16.0, "bad"))),
+                   (10, ((8.8, "ok"), (10.0, "warn"), (17.4, "warn"), (20.0, "bad"))),
+                   (None, ((7.9, "ok"), (8.0, "warn"), (16.0, "bad")))):
+    with mock.patch.object(T.os, "cpu_count", return_value=_n):
+        _got = [T.load_level(v) for v, _ in _cases]
+        _txt = [T.load_human(v) for v, _ in _cases]
+    chk("%s ядер: пороги" % _n, _got == [l for _, l in _cases], _got)
+    chk("%s ядер: у тексті справжнє число" % _n, all(str(_n or 8) in t.split("—", 1)[1] for t in _txt), _txt)
+with mock.patch.object(T.os, "cpu_count", return_value=8):
+    chk("8 ядер: тексти як були", [T.load_human(v).split("— ", 1)[1] for v in (2, 9, 17)] == [
+        "спокійно: ядер (8) вистачає", "щільно: усі 8 ядер зайняті, може пригальмовувати",
+        "Мак захлинається: задач удвічі більше, ніж ядер (8)"])
 s = S(free=10)
 chk("пам'ять тисне → примітка з «Вивантажити модель»", any(n.get("action", {}).get("id") == "unload" for n in s["notes"]), s["notes"])
 chk("пам'ять тисне, моделі нема → без кнопки", not any("action" in n for n in S(free=10, loaded=[])["notes"]))

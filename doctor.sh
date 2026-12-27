@@ -59,7 +59,9 @@ fi
 # ── 2. Файли панелі й розбіжність із репо ─────────────────────────────
 head_ "2. Що саме встановлено (а не що мало бути)"
 DRIFT=0
-for f in panel.py chatui.py chatfiles.py kb.py thermal.py make_icon.py; do
+# Той самий перелік, що в рядку cp у setup.sh (звіряє tests/test_doctor_files.py).
+PANEL_FILES="panel.py chatui.py chatfiles.py make_icon.py kb.py thermal.py tray_popover.py tray.html speech_pill.py speech_pill.html playback.py"
+for f in $PANEL_FILES; do
   if [ ! -f "$PANEL_DIR/$f" ]; then
     bad "$f відсутній у $PANEL_DIR"; DRIFT=1
   elif ! cmp -s "$REPO/panel/$f" "$PANEL_DIR/$f"; then
@@ -68,7 +70,7 @@ for f in panel.py chatui.py chatfiles.py kb.py thermal.py make_icon.py; do
 done
 [ "$DRIFT" = 0 ] && ok "файли панелі збігаються з репо"
 if [ "$DRIFT" = 1 ] && [ "$FIX" = 1 ]; then
-  cp "$REPO/panel/panel.py" "$REPO/panel/chatui.py" "$REPO/panel/chatfiles.py" "$REPO/panel/kb.py" "$REPO/panel/thermal.py" "$REPO/panel/make_icon.py" "$PANEL_DIR/" 2>/dev/null \
+  (for f in $PANEL_FILES; do cp "$REPO/panel/$f" "$PANEL_DIR/" || exit 1; done) 2>/dev/null \
     && rm -rf "$PANEL_DIR/ui" && cp -R "$REPO/panel/ui" "$PANEL_DIR/ui" \
     && fixed "файли панелі перезаписано з репо (перезапусти KobzarAI.app)"
 fi
